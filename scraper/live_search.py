@@ -32,34 +32,14 @@ from scraper.walmart_search import (
     discover_walmart_products,
 )
 from scraper import tech_scraper
+from scraper.categories import specific_category
 
 
 logger = logging.getLogger(__name__)
 _collection_lock = threading.Lock()
 COLLECTION_SECONDS = 55
-NON_TECH_CATEGORIES = {
-    "toys-games", "kitchen-dining", "home-garden", "clothing", "office-supplies",
-    "toys", "apparel", "furniture", "groceries", "beauty", "sports-outdoors",
-    "toys-and-games", "kitchen", "kitchenware", "home-decor", "home-goods",
-}
-OBVIOUS_NON_TECH = re.compile(
-    r"\blego\b.*\b(?:building|bricks?|sets?)\b|"
-    r"\bbarbie\s+(?:dreamhouse|dolls?)\b|"
-    r"\bkitchenaid\b.*\bmixers?\b", re.I,
-)
-
-
-def is_tech_product(product):
-    """Reject clear non-tech evidence; retain unknown and recognized tech items."""
-    category = str(product.get("category") or "").strip().lower().replace("_", "-")
-    title = str(product.get("title") or "")
-    # LEGO/Barbie video games remain eligible; these rules target physical goods.
-    obvious_non_tech = OBVIOUS_NON_TECH.search(title) and not re.search(r"\bvideo\s+games?\b", title, re.I)
-    return not obvious_non_tech and category not in NON_TECH_CATEGORIES and infer_category(title) not in NON_TECH_CATEGORIES
-
-
 class CollectedProduct(BaseModel):
-    """Validate tech records before a web request is allowed to save them."""
+    """Validate retailer records before a web request is allowed to save them."""
 
     model_config = ConfigDict(
         extra="ignore",
@@ -71,6 +51,9 @@ class CollectedProduct(BaseModel):
         max_length=1000,
     )
     description: str | None = None
+    condition: str | None = None
+    seller_name: str | None = Field(default=None, max_length=250)
+    seller_id: str | None = Field(default=None, max_length=250)
     image_url: str | None = None
 
     price: Decimal = Field(
@@ -158,6 +141,10 @@ def infer_category(title):
     """Classify from title evidence; unknown products are not assumed electronic."""
 
     import re
+
+    specific = specific_category(title)
+    if specific:
+        return specific
 
     for category, pattern in (
         (
@@ -253,11 +240,21 @@ def infer_category(title):
     return "other"
 
 
+def product_category(title, retailer_category=None):
+    specific = specific_category(title)
+    if specific:
+        return specific
+    if retailer_category and retailer_category not in {"other", "electronics"}:
+        return retailer_category
+    return infer_category(title)
+
+
 def collect_live_products(
     query,
     database,
     limit=MAX_PRODUCTS,
     match_record=None,
+    sources=None,
 ):
     """Discover, validate, and save Best Buy and Walmart products."""
 
@@ -310,7 +307,7 @@ def collect_live_products(
             bestbuy_urls = discover_bestbuy_urls(
                 query,
                 limit=result_limit,
-            )
+            ) if sources is None or "bestbuy.com" in sources else []
 
         except Exception as error:
             code = (
@@ -347,7 +344,7 @@ def collect_live_products(
             walmart_records = discover_walmart_products(
                 query,
                 limit=result_limit,
-            )
+            ) if sources is None or "walmart.com" in sources else []
             walmart_urls = [
                 product["product_url"]
                 for product in walmart_records
@@ -545,13 +542,7 @@ def collect_live_products(
                 #
                 # Correct category from product title.
                 #
-                if not is_tech_product(raw):
-                    continue
-                raw["category"] = (
-                    infer_category(
-                        raw.get("title")
-                    )
-                )
+                raw["category"] = product_category(raw.get("title"), raw.get("category"))
 
                 #
                 # Validate normalized record.
@@ -566,7 +557,7 @@ def collect_live_products(
 
                 report["collected"] += 1
 
-                if not is_tech_product(record) or (match_record is not None and not match_record(record)):
+                if match_record is not None and not match_record(record):
                     continue
 
                 if recovered:

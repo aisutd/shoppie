@@ -32,7 +32,7 @@ export default function CollectionPicker({ items, selected, onSelect, isActive }
       }}>
       <button type="button" className="collection-picker-trigger" ref={trigger}
         aria-expanded={open} aria-controls="discover-collections" onClick={() => setOpen(!open)}>
-        <Icon name="filter" /> Filter &amp; Sort <Icon name="down" />
+        <Icon name="filter" /> {items.find(item => item.id === selected)?.label || 'Collections'} <Icon name="down" />
       </button>
       <ul className="collection-picker-options" id="discover-collections" aria-label="Discover collections" hidden={!open}>
         {items.map(item => (

@@ -366,7 +366,7 @@ def test_endpoint_returns_products_and_collection_status(monkeypatch, candidate)
     handler.rfile = BytesIO(body)
     handler.send_json = Mock()
     handler.do_POST()
-    search.assert_called_once_with("MacBook M5")
+    search.assert_called_once_with("MacBook; M5", api.start_search("MacBook M5"))
     handler.send_json.assert_called_once_with(200, response)
 
 
@@ -376,6 +376,7 @@ def test_homepage_groups_use_current_catalog_records(candidate):
             **candidate,
             "id": str(index),
             "title": f"Catalog product {index}",
+            "product_url": URL + str(index),
             "price": str(100 + index),
             "scraped_at": f"2026-11-0{index + 1}T12:00:00Z",
         }
@@ -389,14 +390,14 @@ def test_homepage_groups_use_current_catalog_records(candidate):
         "bestbuy-picks", "walmart-picks",
     ]
     assert [product["id"] for product in collections[0]["products"]] == [
-        "0", "1", "2", "3", "4", "5",
+        "0", "1",
     ]
     assert collections[1]["products"] == []
     assert [product["id"] for product in collections[2]["products"]] == [
-        "6", "5", "4", "3", "2", "1",
+        "6", "5",
     ]
     assert [product["id"] for product in collections[3]["products"]] == [
-        "6", "5", "4", "3", "2", "1", "0",
+        "6", "5",
     ]
     assert collections[4]["products"] == []
 
@@ -433,12 +434,12 @@ def test_homepage_aggregates_retailers_and_only_marks_verified_discounts(candida
     grouped = {group["id"]: group["products"] for group in collections}
 
     assert grouped["bestbuy-picks"] == [bestbuy_offer, unverified_offer]
-    assert grouped["walmart-picks"] == []
+    assert grouped["walmart-picks"] == [walmart_offer]
     assert [product["title"] for product in grouped["deep-discounts"]] == [
-        "Synthetic 27-inch monitor",
+        "Synthetic ceramic mug", "Synthetic 27-inch monitor",
     ]
     assert [product["savings_percent"] for product in grouped["deep-discounts"]] == [
-        27.8,
+        33.3, 27.8,
     ]
 
 
@@ -491,16 +492,17 @@ def test_homepage_discovery_aggregates_categories_and_deduplicates(monkeypatch, 
         ("Silver Buffalo Peanuts Halloween Mummy Snoopy Ceramic Soup Mug", "kitchen-dining"),
     ],
 )
-def test_homepage_excludes_legacy_non_tech_products(candidate, title, category):
+def test_homepage_keeps_and_classifies_non_tech_products(candidate, title, category):
     candidate.update(category="electronics", title=title)
 
     products = api.deal_collections([candidate])[0]["products"]
 
-    assert products == []
+    assert len(products) == 1
+    assert products[0]["category"] == category
     assert candidate["category"] == "electronics"
 
 
-def test_search_response_does_not_fall_back_to_non_tech_catalog(monkeypatch, candidate):
+def test_search_response_can_use_relevant_non_tech_catalog(monkeypatch, candidate):
     candidate.update(category="electronics", title="Shopkins Happy Places Delivery Pack")
     monkeypatch.setattr(api, "load_database_config", lambda: DATABASE)
     monkeypatch.setattr(api, "collect_live_products", lambda *args, **kwargs: (
@@ -510,7 +512,7 @@ def test_search_response_does_not_fall_back_to_non_tech_catalog(monkeypatch, can
 
     response = api.search_response("Shopkins")
 
-    assert response["products"] == []
+    assert [row["title"] for row in response["products"]] == [candidate["title"]]
 
 
 def test_deals_endpoint_reads_catalog_without_live_discovery(monkeypatch, candidate):
@@ -744,71 +746,38 @@ def test_multiple_live_records_flow_through_collection_and_spec_filters(monkeypa
     assert response["collection"]["saved"] == save.call_count == 2
 
 
-@pytest.mark.parametrize('title,category,allowed', [
-    ('LEGO Star Wars Building Set', 'electronics', False),
-    ('Barbie Dreamhouse', 'other', False),
-    ('KitchenAid Stand Mixer', 'other', False),
-    ('Mystery Product', ' kitchenware ', False),
-    ('LEGO Star Wars Nintendo Switch Video Game', 'gaming', True),
-    ('Xbox Wireless Controller', 'gaming', True),
-    ('Digital Audio Mixer', 'computer-accessories', True),
-    ('Laptop', 'laptops', True),
-    ('Phone', 'phones', True),
-    ('Tablet', 'tablets', True),
-    ('Monitor', 'monitors', True),
-    ('Keyboard', 'keyboards', True),
-    ('Mouse', 'mice', True),
-    ('Speaker', 'speakers', True),
-    ('SSD', 'storage', True),
-    ('Camera', 'cameras', True),
-    ('Television', 'televisions', True),
-    ('Ceramic Mug', 'electronics', False),
-    ('Toy Doll', 'other', False),
-    ('Mystery Product', 'clothing', False),
-    ('Wireless Headphones', 'headphones', True),
-    ('Unknown Model ZX100', 'other', True),
-    ('Smart home hub', 'electronics', True),
-])
-def test_conservative_tech_filter(title, category, allowed):
-    assert live.is_tech_product({'title': title, 'category': category}) is allowed
-
-
 @pytest.mark.parametrize('title,category', [('Ceramic Mug', 'electronics'), ('Unknown Model ZX100', 'clothing')])
-def test_non_tech_live_candidates_are_not_saved(monkeypatch, candidate, title, category):
+def test_non_tech_live_candidates_are_valid_and_saved(monkeypatch, candidate, title, category):
     candidate.update(title=title, category=category)
     _, save = prepare_collection(monkeypatch, candidate)
     products, report = live.collect_live_products('ceramic mug', DATABASE)
-    assert products == [] and report['saved'] == 0
-    save.assert_not_called()
+    assert products[0]['title'] == title and report['saved'] == 1
+    save.assert_called_once()
 
 
 @pytest.mark.parametrize('retailer', ['bestbuy', 'walmart'])
-def test_retailer_endpoints_exclude_non_tech(monkeypatch, candidate, retailer):
+def test_retailer_endpoints_match_relevant_products_in_any_category(monkeypatch, candidate, retailer):
     if retailer == 'walmart':
         candidate = dict(candidate, source='walmart.com', product_url='https://www.walmart.com/ip/123456')
-    mug = dict(candidate, title='Ceramic Mug', category='electronics')
+        mug_url = 'https://www.walmart.com/ip/7654321'
+    else:
+        mug_url = URL + 'MUG'
+    mug = dict(candidate, title='Ceramic Mug', category='electronics', product_url=mug_url)
     monkeypatch.setattr(api, f'discover_{retailer}_products', lambda *a, **kw: [mug, candidate])
-    products = getattr(api, f'{retailer}_products_response')('laptop')['products']
-    assert [p['title'] for p in products] == [candidate['title']]
+    search = getattr(api, f'{retailer}_products_response')
+    assert [p['title'] for p in search('laptop')['products']] == [candidate['title']]
+    assert [p['title'] for p in search('ceramic mug')['products']] == [mug['title']]
 
 
-def test_non_tech_is_excluded_from_catalog_and_ai(monkeypatch, candidate):
-    mug = dict(candidate, title='Ceramic Mug', category='electronics')
-    monkeypatch.setattr(api, 'load_database_config', lambda: DATABASE)
-    monkeypatch.setattr(api, 'interpret_query', lambda *a: ['mug'])
-    assert api.search_products('ceramic mug', [mug], allow_model=False) == []
-    assert api.search_with_model_terms('ceramic mug', DATABASE, candidate_products=[mug]) == []
-
-
-def test_homepage_discovery_rejects_non_tech_without_relabeling(monkeypatch, candidate):
-    assert 'toys' not in api.HOMEPAGE_SEARCHES and 'coffee mug' not in api.HOMEPAGE_SEARCHES
+def test_homepage_discovery_keeps_non_tech_without_mislabeling(monkeypatch, candidate):
     mug = dict(candidate, title='Ceramic Mug', category='other')
     unknown = dict(candidate, title='Unknown ZX100', category='other', product_url=URL + 'UNKNOWN')
     monkeypatch.setattr(api, 'discover_bestbuy_products', lambda *a, **kw: [mug, unknown])
     monkeypatch.setattr(api, 'discover_walmart_products', lambda *a, **kw: [])
     bestbuy, walmart, errors = api.discover_homepage_products()
-    assert [p['title'] for p in bestbuy] == ['Unknown ZX100']
-    assert bestbuy[0]['category'] == 'other'
+    assert [(p['title'], p['category']) for p in bestbuy] == [
+        ('Ceramic Mug', 'kitchen-dining'), ('Unknown ZX100', 'other')
+    ]
     assert walmart == errors == []
 
 
@@ -934,20 +903,3 @@ def test_only_records_meeting_repeated_budget_are_saved(monkeypatch, candidate):
     assert [p['price'] for p in response['products']] == ['899.00']
     assert response['collection']['saved'] == save.call_count == 1
     assert save.call_args.args[0]['price'] == '899.00'
-
-
-def test_frontend_and_backend_eligibility_agree():
-    import json
-    import subprocess
-    products = [{'title': title, 'category': category} for title in (
-        'Unknown ZX100', 'Ceramic Mug', 'Shopkins Delivery Pack', 'LEGO Star Wars Set',
-        'Barbie Dreamhouse', 'KitchenAid Mixer', 'Xbox Controller', 'Laptop',
-        'LEGO Nintendo Switch Video Game', 'Headphones', 'Camera', 'Digital Audio Mixer',
-    ) for category in ('other', 'electronics', 'gaming', 'kitchenware', 'toys-games', ' laptops ')]
-    script = """import { isTechProduct } from './src/productEligibility.js';
-let input = ''; for await (const chunk of process.stdin) input += chunk;
-console.log(JSON.stringify(JSON.parse(input).map(isTechProduct)));"""
-    result = subprocess.run(['node', '--input-type=module', '-e', script],
-                            input=json.dumps(products), capture_output=True, text=True,
-                            cwd=Path(__file__).resolve().parents[2], timeout=20, check=True)
-    assert json.loads(result.stdout) == [live.is_tech_product(product) for product in products]

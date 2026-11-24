@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
 import Icon from './Icon.jsx'
-import { Price, ProductArtwork, RetailerLabel, retailerName } from './ProductCard.jsx'
-import { getProductDescription } from './productDescription'
+import { Price, ProductArtwork, ProductMeta, retailerName } from './ProductCard.jsx'
 
 export default function ProductDetails({ product, onClose }) {
   const dialog = useRef(null)
@@ -59,16 +58,13 @@ export default function ProductDetails({ product, onClose }) {
             </p>
           )}
           <div className="product-panel-heading">
-            <div className="product-card-meta">
-              <RetailerLabel product={product} />
-              {product.category && <span className="product-category">{product.category.replaceAll('-', ' ')}</span>}
-            </div>
+            <ProductMeta product={product} />
             <h2 id="product-panel-title">{product.title}</h2>
             <Price product={product} />
           </div>
           <section className="product-panel-section">
             <h3>Description</h3>
-            <p>{getProductDescription(product)}</p>
+            <p>{product.description?.trim() || 'No description is available. Check the retailer listing for more details.'}</p>
           </section>
           {product.match_reason && (
             <section className="product-panel-section">

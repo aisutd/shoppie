@@ -8,9 +8,17 @@ from decimal import Decimal
 
 
 PRODUCT_TYPES = (
+    ("phone_accessories", r"\b(?:iphone(?:\s+\d+(?:\s+(?:pro max|pro|plus|mini))?)?|smartphone|phone)\s+(?:cases?|covers?|chargers?|screen protectors?)\b"),
     ("monitor_accessories", r"\bmonitor\s+(?:stands?|arms?|mounts?)\b"),
-    ("laptop_accessories", r"\b(?:laptop|macbook)\s+(?:stands?|cases?|sleeves?|chargers?)\b"),
-    ("laptops", r"\b(?:laptops?|notebooks?|macbooks?|chromebooks?|thinkpads?|zenbooks?|vivobooks?|ideapads?)\b"),
+    ("laptop_accessories", r"\b(?:laptop|macbook)(?:\s+(?:air|pro))?\s+(?:stands?|cases?|sleeves?|chargers?|backpacks?|bags?|covers?|adapters?|docks?)\b"),
+    ("trading_cards", r"\b(?:trading|pok[eé]mon)\s+cards?\b|\bpok[eé]mon\s+(?:tcg|booster)\b"),
+    ("building_sets", r"\b(?:lego|building sets?|building bricks?)\b"),
+    ("mugs", r"\bmugs?\b"),
+    ("coffee_makers", r"\b(?:coffee makers?|espresso machines?)\b"),
+    ("vacuum_cleaners", r"\bvacuum(?: cleaners?)?\b"),
+    ("shoes", r"\b(?:shoes?|sneakers?|trainers?)\b"),
+    ("books", r"\b(?:books?|paperbacks?|hardcovers?)\b"),
+    ("laptops", r"\b(?:laptops?|notebooks?|macbooks?|chromebooks?|googlebooks?|thinkpads?|zenbooks?|vivobooks?|ideapads?)\b"),
     ("monitors", r"\b(?:monitors?|computer\s+displays?)\b"),
     ("headphones", r"\b(?:headphones?|headsets?|earbuds?|airpods?)\b"),
     ("phones", r"\b(?:phones?|smartphones?|iphones?|galaxy\s+s\d+|pixel\s+\d+)\b"),
@@ -30,9 +38,27 @@ QUALIFIER = r"(?P<qualifier>at\s+least|minimum(?:\s+of)?|at\s+most|up\s+to|under
 
 
 def product_type(text):
+    text = str(text or "")
+    primary = re.split(r"\b(?:with|includes?|bundled with)\b", text, maxsplit=1, flags=re.I)[0]
+    attached = (
+        ("phone_accessories", r"\biphone\b", r"\b(?:case|cover|charger|screen protector)s?\b"),
+        ("laptop_accessories", r"\b(?:macbook|laptop|notebook)\b",
+         r"\b(?:case|cover|charger|sleeve|backpack|bag|stand|dock|adapter)s?\b"),
+    )
+    for accessory_type, device, items in attached:
+        if re.search(rf"{device}(?:\s+[\w.–″-]+){{0,5}}\s+{items}", primary, re.I):
+            return accessory_type
+    accessory = re.search(
+        r"\b(?:cases?|covers?|chargers?|sleeves?|backpacks?|bags?|adapters?|docks?|protectors?)\s+(?:for|compatible with|designed for)\s+",
+        text, re.I,
+    )
+    if accessory:
+        target = product_type(text[accessory.end():])
+        if target in {"laptops", "phones"}:
+            return {"laptops": "laptop_accessories", "phones": "phone_accessories"}[target]
     matches = []
     for category, pattern in PRODUCT_TYPES:
-        match = re.search(pattern, str(text or ""), re.I)
+        match = re.search(pattern, text, re.I)
         if match:
             matches.append((match.start(), len(matches), category))
     # The subject precedes compatibility context: 'monitor for my laptop'.
@@ -41,7 +67,13 @@ def product_type(text):
 
 def listing_type(product):
     # Descriptions mentioning compatible monitors must not reclassify a laptop.
-    return product_type(product.get("title")) or product_type(
+    title = product.get("title") or ""
+    subject = re.split(r"\b(?:compatible with|designed for|fits)\b|\s+for\s+", title, maxsplit=1, flags=re.I)[0]
+    if subject != title:
+        if re.search(r"\b(?:case|cover|charger|sleeve|backpack|bag|adapter|dock|protector)s?\b", subject, re.I):
+            return product_type(title) or "accessories"
+        return product_type(subject)
+    return product_type(title) or product_type(
         str(product.get("category") or "").replace("_", " ").replace("-", " ")
     )
 

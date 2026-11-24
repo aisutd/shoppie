@@ -4,12 +4,10 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const { transformSync } = require('esbuild')
-const eligibilityModule = { exports: {} }
-vm.runInNewContext(transformSync(fs.readFileSync(`${__dirname}/productEligibility.js`, 'utf8'), {
-  loader: 'js', format: 'cjs',
-}).code, { module: eligibilityModule, exports: eligibilityModule.exports })
-
 function harness(file, globals = {}, testExports = '') {
+  const api = { exports: {} }
+  vm.runInNewContext(transformSync(fs.readFileSync(`${__dirname}/shoppingApi.js`, 'utf8'), { format: 'cjs' }).code,
+    { module: api, exports: api.exports, ...globals })
   const states = []
   let cursor = 0
   let effects = []
@@ -21,6 +19,7 @@ function harness(file, globals = {}, testExports = '') {
       return [states[index], value => { states[index] = typeof value === 'function' ? value(states[index]) : value }]
     },
     useEffect: effect => { effects.push(effect) },
+    useMemo: factory => factory(),
     useRef: initial => react.useState({ current: initial })[0],
   }
   const module = { exports: {} }
@@ -30,18 +29,18 @@ function harness(file, globals = {}, testExports = '') {
   vm.runInNewContext(code, {
     module, exports: module.exports, React: react,
     require: name => name === 'react' ? react
+      : name === './shoppingApi.js' ? api.exports
       : name.includes('productDescription') ? { getProductDescription: product => product.description || '' }
-      : name.includes('productEligibility') ? eligibilityModule.exports
       : name === './ProductCard.jsx' ? {
         __esModule: true, default: name, Price: 'Price', ProductArtwork: 'ProductArtwork',
-        RetailerLabel: 'RetailerLabel', retailerName: product => product.source,
+        RetailerLabel: 'RetailerLabel', ProductMeta: 'ProductMeta', retailerName: product => product.source,
       }
       : { __esModule: true, default: name },
-    ...globals,
+    AbortController, queueMicrotask, ...globals,
   })
   return {
     render(props) { cursor = 0; effects = []; return module.exports.default(props) },
-    renderExport(name, props) { cursor = 0; effects = []; return module.exports[name](props) },
+    renderExport(name, ...args) { cursor = 0; effects = []; return module.exports[name](...args) },
     flush() { for (const effect of effects) effect() },
   }
 }
@@ -81,7 +80,7 @@ function browserSession(start = '/') {
           backOrForward()
         },
       },
-      sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+      sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
       addEventListener(type, handler) { if (type === 'popstate') backOrForward = handler },
     },
   }
@@ -129,7 +128,7 @@ test('legacy Listings replaces the URL and keeps any saved search on Home', () =
     const tree = app.render()
     app.flush()
     assert.equal(globals.window.location.pathname, '/')
-    assert.ok(find(tree, n => typeof n.type === 'function' && n.type.name === 'Home').props.isActive)
+    assert.ok(find(tree, n => n.props?.tabIndex === -1 && n.props.id === 'main-content'))
     assert.equal(find(tree, n => n.type === './SearchResults.jsx')?.props.search.query, saved?.query)
   }
 })
@@ -163,6 +162,18 @@ test('a late refinement cannot replace a newer Home search', () => {
   assert.equal(results(app.render()).props.search.query, 'Sony headphones')
 })
 
+test('starting a primary search invalidates earlier refinement replies before the primary reply', () => {
+  const app = harness('App.jsx', browserSession())
+  const home = tree => find(tree, n => typeof n.type === 'function' && n.type.name === 'Home')
+  const results = tree => find(tree, n => n.type === './SearchResults.jsx')
+  home(app.render()).props.onResults({ query: 'MacBook', products: [] })
+  const tree = app.render()
+  home(tree).props.onPendingChange(true)
+  results(tree).props.onRefined({ query: 'Late MacBook refinement', products: [] })
+  assert.equal(results(app.render()).props.search.query, 'MacBook')
+  assert.equal(results(app.render()).props.primaryPending, true)
+})
+
 test('sequential refinements retain original intent and replace previous result arrays', async () => {
   const queries = []
   let search = { query: 'macbook', products: [{ title: 'Previous MacBook', price: 1299 }] }
@@ -185,7 +196,7 @@ test('sequential refinements retain original intent and replace previous result 
   assert.equal(search.products[0].price, 799)
 })
 
-test('Discover shows four collections and preserves retailer searches and full product details', async () => {
+test('Discover shows verified discounts when present and preserves retailer searches and full product details', async () => {
   const good = { title: 'Unknown ZX100', category: 'other', price: '99', currency: 'USD',
     description: 'Full description '.repeat(30), product_url: 'https://www.bestbuy.com/product/test/TEST',
     image_url: 'https://example.com/image.png', source: 'bestbuy.com', scraped_at: '2026-11-13T12:00:00Z',
@@ -213,16 +224,16 @@ test('Discover shows four collections and preserves retailer searches and full p
   await new Promise(setImmediate)
   let tree = deals.render()
   const picks = find(tree, n => typeof n.type === 'function' && n.type.name === 'RetailerPicks')
-  assert.equal(picks.props.initialProducts.length, 1)
-  assert.equal(picks.props.initialProducts[0], good)
-  assert.ok(!JSON.stringify(tree).includes('Ceramic Mug'))
+  assert.equal(picks.props.initialProducts.length, 2)
+  assert.equal(picks.props.initialProducts[0], mug)
+  assert.ok(JSON.stringify(tree).includes('Ceramic Mug'))
   const tabs = find(tree, n => n.type === './CollectionPicker.jsx').props
   assert.deepEqual(Array.from(tabs.items, item => item.label), [
-    'No Filters', 'Best Buy Picks', 'Walmart Picks', 'Lowest Current Prices', 'Recently Observed',
+    'All collections', 'Best Buy Picks', 'Walmart Picks', 'Budget Finds', 'Recently Observed', 'Verified Discounts',
   ])
   assert.equal(tabs.selected, 'all')
-  assert.equal(find(tree, n => n.props?.id === 'discover-panel-deep-discounts'), undefined)
-  assert.ok(!JSON.stringify(tree).includes(discountOnly.title))
+  assert.ok(find(tree, n => n.props?.id === 'discover-panel-deep-discounts'))
+  assert.ok(JSON.stringify(tree).includes(discountOnly.title))
   const collections = tabs.items.slice(1)
   for (const selected of [tabs.items[0], ...collections, tabs.items[0]]) {
     tabs.onSelect(selected.id)
@@ -236,7 +247,7 @@ test('Discover shows four collections and preserves retailer searches and full p
   tabs.onSelect('all-time-lows')
   tree = deals.render()
   const rail = find(tree, n => typeof n.type === 'function' && n.type.name === 'ProductRail')
-  assert.equal(rail.props.products[0], good)
+  assert.equal(rail.props.products[0], mug)
   rail.props.onPreview(good)
   tree = deals.render()
   const details = find(tree, n => n.type === './ProductDetails.jsx')
@@ -254,7 +265,7 @@ test('Discover shows four collections and preserves retailer searches and full p
     const component = harness('DealsSection.jsx', globals, '\nexport { RetailerPicks };')
     const props = { retailer, endpoint, initialProducts: [mug, good], homepageLoading: false, onPreview() {} }
     tree = component.renderExport('RetailerPicks', props)
-    assert.ok(!JSON.stringify(tree).includes('Ceramic Mug'))
+    assert.ok(JSON.stringify(tree).includes('Ceramic Mug'))
     const input = find(tree, n => n.type === 'input')
     assert.equal(input.props.value, '')
     assert.equal(input.props.placeholder, `Search ${retailer} products...`)
@@ -266,7 +277,7 @@ test('Discover shows four collections and preserves retailer searches and full p
     assert.equal(requests.length, beforeSubmit)
     await find(tree, n => n.type === 'form').props.onSubmit({ preventDefault() {} })
     tree = component.renderExport('RetailerPicks', props)
-    assert.ok(!JSON.stringify(tree).includes('Ceramic Mug'))
+    assert.ok(JSON.stringify(tree).includes('Ceramic Mug'))
     assert.ok(JSON.stringify(tree).includes(good.title))
     assert.ok(!JSON.stringify(tree).includes(discountOnly.title))
   }
@@ -355,17 +366,19 @@ test('Home search keeps its loading and error states and accepts a valid empty r
   const draw = () => form.render({ onResults: value => { search = value } })
   const input = find(draw(), n => n.type === 'input')
   assert.equal(input.props.value, '')
-  assert.equal(input.props.placeholder, 'Try "laptop" to find great tech deals')
+  assert.equal(input.props.placeholder, 'Try "laptop", "ceramic mugs", or "LEGO"')
   const submit = () => find(draw(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
   await submit()
   assert.equal(search, undefined)
   assert.equal(requests, 0)
   find(draw(), n => n.type === 'input').props.onChange({ target: { value: 'laptop' } })
   let request = submit()
+  await submit()
+  assert.equal(requests, 1, 'two submissions while pending share one request')
   assert.ok(find(draw(), n => n.props?.role === 'status'))
   finish({ ok: false, json: async () => ({ error: 'Search timed out.' }) })
   await request
-  assert.equal(find(draw(), n => n.props?.role === 'alert').props.children[0], 'Search timed out.')
+  assert.equal(find(draw(), n => n.props?.role === 'alert').props.children[0], 'Search is unavailable right now. Please try again.')
   assert.equal(search, undefined)
   request = submit()
   finish({ ok: true, json: async () => ({ products: [], collection: { result_source: 'catalog' } }) })
@@ -394,4 +407,172 @@ test('refinement sends accumulated query and applies the response through onRefi
   assert.equal(request.query, 'MacBook Air; under $1200; less than 900 dollars')
   assert.equal(updated.query, request.query)
   assert.equal(updated.products[0].title, 'MacBook Air')
+})
+
+test('Home, logo, and New search clear session state and discard older replies', () => {
+  for (const action of ['Home', 'logo', 'New search']) {
+    const globals = browserSession()
+    const app = harness('App.jsx', globals)
+    const component = (tree, name) => find(tree, n => n.type === './' + name + '.jsx')
+    const home = tree => find(tree, n => typeof n.type === 'function' && n.type.name === 'Home')
+    let tree = app.render()
+    app.flush()
+    home(tree).props.onResults({ query: 'MacBook', products: [], recommendation: { product_url: 'old' } })
+    tree = app.render()
+    const stalePrimary = home(tree).props.onResults
+    const staleRefine = component(tree, 'SearchResults').props.onRefined
+    const version = home(tree).props.key
+    if (action === 'New search') {
+      component(tree, 'SearchResults').props.onNewSearch()
+    } else {
+      if (action === 'Home') {
+        component(tree, 'Navbar').props.navigate('/discover')
+        tree = app.render()
+      }
+      const bar = harness('Navbar.jsx').render(component(tree, 'Navbar').props)
+      const link = find(bar, n => n.type === 'a' && n.props.href === '/' &&
+        (action === 'logo' ? n.props['aria-label'] === 'Shoppie home' : !n.props['aria-label']))
+      link.props.onClick({ preventDefault() {} })
+    }
+    tree = app.render()
+    assert.notEqual(home(tree).props.key, version)
+    assert.equal(component(tree, 'SearchResults'), undefined)
+    assert.equal(globals.window.location.pathname, '/')
+    assert.equal(globals.window.sessionStorage.getItem('shoppie.search'), undefined)
+    stalePrimary({ query: 'late primary', products: [] })
+    staleRefine({ query: 'late refinement', products: [] })
+    assert.equal(component(app.render(), 'SearchResults'), undefined)
+  }
+})
+
+test('canonical refinement sends one turn and clears a stale preview and retailer tab', async () => {
+  const old = { title: 'MacBook Air', source: 'walmart.com', product_url: 'https://www.walmart.com/ip/1' }
+  const state = { product: 'MacBook Air', category: 'laptops', requirements: { 'maximum price': ['under 100'] } }
+  const updated = { ...state, requirements: { 'maximum price': ['under 200'] } }
+  const search = { query: 'MacBook Air; under 100', searchState: state, products: [old] }
+  let request
+  const view = harness('SearchResults.jsx', {
+    fetch: async (_, options) => {
+      request = JSON.parse(options.body)
+      return { ok: true, json: async () => ({ query: 'MacBook Air; under 200', search_state: updated, products: [] }) }
+    },
+  })
+  const props = { search, onRefined: results => { props.search = results } }
+  let tree = view.render(props)
+  find(tree, n => n.type === './Tabs.jsx').props.onSelect('walmart.com')
+  find(tree, n => n.type === './ProductCard.jsx').props.onPreview(old)
+  tree = view.render(props)
+  find(tree, n => n.props?.name === 'followUp').props.onChange({ target: { value: 'under 200' } })
+  tree = view.render(props)
+  await find(tree, n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  tree = view.render(props)
+  assert.deepEqual(request, { search_state: state, refinement: 'under 200' })
+  assert.equal(props.search.query, 'MacBook Air; under 200')
+  assert.equal(find(tree, n => n.type === './ProductDetails.jsx').props.product, null)
+  assert.equal(find(tree, n => n.type === './Tabs.jsx'), undefined)
+  const remove = find(tree, n => n.props?.['aria-label'] === 'Remove maximum price')
+  assert.ok(remove)
+  await remove.props.onClick()
+  assert.equal(request.refinement, 'remove maximum price')
+})
+
+test('results show a product heading, one featured offer, and an actionable conflict', async () => {
+  const offer = { title: 'MacBook Air', source: 'bestbuy.com', product_url: 'https://www.bestbuy.com/product/example/123' }
+  const search = {
+    query: 'MacBook Air; under $200',
+    searchState: { product: 'MacBook Air', requirements: { 'maximum price': ['under $200'] } },
+    products: [offer],
+    recommendation: { product_url: offer.product_url, reason: 'Matches your budget.' },
+  }
+  const form = harness('SearchResults.jsx', {
+    fetch: async () => ({ ok: false, status: 400, json: async () => ({ error: 'Change or remove one price limit.' }) }),
+  })
+  const draw = () => form.render({ search, onRefined: () => assert.fail('a conflict must keep the current results') })
+  assert.equal(find(draw(), n => n.props?.id === 'search-results-heading').props.children[0], 'MacBook Air')
+  assert.equal(JSON.stringify(draw()).split(offer.product_url).length - 1, 1)
+  find(draw(), n => n.props?.name === 'followUp').props.onChange({ target: { value: 'over $400' } })
+  await find(draw(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  assert.equal(find(draw(), n => n.props?.role === 'alert').props.children[0], 'Change or remove one price limit.')
+})
+
+test('Discover sort preserves original order and keeps missing prices last', () => {
+  const view = harness('DealsSection.jsx', {}, '\nexport { sortProducts };')
+  const products = [{ price: null }, { price: 120 }, { price: 25 }]
+  const ordered = sort => Array.from(view.renderExport('sortProducts', products, sort))
+  assert.deepEqual(ordered('price-up').map(product => product.price), [25, 120, null])
+  assert.deepEqual(ordered('price-down').map(product => product.price), [120, 25, null])
+  assert.deepEqual(ordered('default').map(product => product.price), [null, 120, 25])
+})
+
+test('retailer retry submits the failed query and clear restores collection picks', async () => {
+  const requests = []
+  const picks = [{ title: 'Collection pick' }]
+  const view = harness('DealsSection.jsx', {
+    fetch: async (_, options) => {
+      requests.push(JSON.parse(options.body).query)
+      if (requests.length === 1) return { ok: false, status: 503, json: async () => ({ error: 'internal' }) }
+      return { ok: true, json: async () => ({ products: [{ title: 'Search match' }], collection: { live_matches: 1 } }) }
+    },
+  }, '\nexport { RetailerPicks };')
+  const draw = () => view.renderExport('RetailerPicks', {
+    retailer: 'Best Buy', endpoint: '/api/bestbuy-search', initialProducts: picks, onPreview() {},
+  })
+  const input = () => find(draw(), n => n.type === 'input')
+  input().props.onChange({ target: { value: 'laptop' } })
+  await find(draw(), n => n.type === 'form').props.onSubmit({ preventDefault() {} })
+  input().props.onChange({ target: { value: 'headphones' } })
+  await find(draw(), n => n.type === 'button' && n.props.children[0] === 'Try again').props.onClick()
+  assert.deepEqual(requests, ['laptop', 'laptop'])
+  find(draw(), n => n.type === 'button' && n.props.children[0] === 'Clear search').props.onClick()
+  assert.equal(input().props.value, '')
+  assert.ok(JSON.stringify(draw()).includes('Collection pick'))
+})
+
+test('Discover requests the selected catalog scope and preserves collection and sort controls', async () => {
+  const paths = []
+  const categories = [
+    { id: 'technology', label: 'Technology', children: [{ id: 'phones', label: 'Phones' }] },
+    { id: 'home-living', label: 'Home & Living', children: [{ id: 'bedding', label: 'Bedding' }] },
+  ]
+  const view = harness('DealsSection.jsx', {
+    fetch: async path => {
+      paths.push(path)
+      const products = path.endsWith('bedding') ? [] : [{ title: 'Phone A', price: 300 }, { title: 'Phone B', price: 250 }]
+      return { ok: true, json: async () => ({ categories, collections: [{ id: 'all-time-lows', products }] }) }
+    },
+  })
+  const button = (tree, label) => find(tree, n => n.type === 'button' && n.props.children[0] === label)
+  async function load() {
+    view.render()
+    view.flush()
+    await new Promise(setImmediate)
+    return view.render()
+  }
+  let tree = await load()
+  button(tree, 'Technology').props.onClick()
+  tree = await load()
+  assert.equal(button(tree, 'Technology').props['aria-pressed'], true)
+  button(tree, 'Phones').props.onClick()
+  tree = await load()
+  find(tree, n => n.type === './CollectionPicker.jsx').props.onSelect('all-time-lows')
+  find(tree, n => n.type === 'select').props.onChange({ target: { value: 'price-up' } })
+  tree = view.render()
+  assert.equal(find(tree, n => n.props?.id === 'discover-panel-all-time-lows').props.hidden, false)
+  assert.equal(find(tree, n => typeof n.type === 'function' && n.type.name === 'ProductRail').props.products[0].title, 'Phone B')
+  assert.equal(find(tree, n => typeof n.type === 'function' && n.type.name === 'RetailerPicks').props.categoryFiltered, true)
+  button(tree, 'Home & Living').props.onClick()
+  tree = view.render()
+  button(tree, 'Bedding').props.onClick()
+  tree = await load()
+  assert.ok(JSON.stringify(tree).includes('No picks are available in this category'))
+  button(tree, 'All Products').props.onClick()
+  await load()
+  assert.deepEqual(paths, ['/api/deals', '/api/deals?category=technology', '/api/deals?category=phones', '/api/deals?category=bedding', '/api/deals'])
+})
+
+test('product preview keeps a concise missing-description fallback and retailer link', () => {
+  const product = { title: 'iPhone', description: ' ', source: 'walmart.com', product_url: 'https://www.walmart.com/ip/42' }
+  const tree = harness('ProductDetails.jsx').render({ product, onClose() {} })
+  assert.ok(JSON.stringify(tree).includes('No description is available. Check the retailer listing for more details.'))
+  assert.equal(find(tree, n => n.type === 'a' && n.props.href === product.product_url).props.target, '_blank')
 })

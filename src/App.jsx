@@ -8,6 +8,10 @@ import PageBackLink from './PageBackLink.jsx'
 
 const searchStorageKey = 'shoppie.search'
 
+function plainNavigation(event) {
+  return !event || !(event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+}
+
 function currentRoute() {
   return window.location.pathname.replace(/\/$/, '') === '/discover' ? '/discover' : '/'
 }
@@ -33,54 +37,21 @@ function savedSearch() {
   }
 }
 
-function Home({ onResults, navigate, isActive }) {
-  const lighting = useRef(null)
-
-  useEffect(() => {
-    if (!isActive) return
-    const motion = window.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)')
-    let frame = 0
-    function follow(event) {
-      if (!motion.matches || event.pointerType !== 'mouse') return
-      cancelAnimationFrame(frame)
-      const x = (event.clientX / window.innerWidth - 0.5) * 38
-      const y = (event.clientY / window.innerHeight - 0.5) * 28
-      frame = requestAnimationFrame(() => {
-        lighting.current?.style.setProperty('--light-x', `${x}px`)
-        lighting.current?.style.setProperty('--light-y', `${y}px`)
-      })
-    }
-    function reset() {
-      cancelAnimationFrame(frame)
-      lighting.current?.style.removeProperty('--light-x')
-      lighting.current?.style.removeProperty('--light-y')
-    }
-    window.addEventListener('pointermove', follow, { passive: true })
-    document.documentElement.addEventListener('pointerleave', reset)
-    motion.addEventListener('change', reset)
-    return () => {
-      window.removeEventListener('pointermove', follow)
-      document.documentElement.removeEventListener('pointerleave', reset)
-      motion.removeEventListener('change', reset)
-      reset()
-    }
-  }, [isActive])
-
+function Home({ onResults, onPendingChange, navigate }) {
   return (
     <section className="home-page">
-      <div className="home-lighting" ref={lighting} aria-hidden="true">
+      <div className="home-lighting" aria-hidden="true">
         <div className="home-arc home-arc-left" />
         <div className="home-arc home-arc-right" />
         <div className="home-arc home-arc-low" />
       </div>
       <div className="home-content page-enter">
-        <h1 aria-label="Shop smarter, not harder.">Shop <span className="hero-accent">smarter</span>,<br className="hero-break" /> not harder.</h1>
-        <p>Find and compare the best deals on tech products like laptops, monitors, headphones, and more.</p>
-        <SearchSection onResults={onResults} />
+        <h1>Find products.<br /><span className="hero-accent">Compare prices.</span></h1>
+        <p>Shop electronics, home goods, toys, and more across Best Buy and Walmart.</p>
+        <SearchSection onResults={onResults} onPendingChange={onPendingChange} />
         <div className="home-discover">
-          <span><Icon name="tag" /> Compare prices across retailers</span>
           <a href="/discover" onClick={event => navigate('/discover', event)}>
-            Browse tech deals <Icon name="arrow" />
+            Browse deals <Icon name="arrow" />
           </a>
         </div>
       </div>
@@ -93,11 +64,18 @@ function App() {
   const [searchResults, setSearchResults] = useState(savedSearch)
   const [hasVisitedDiscover, setHasVisitedDiscover] = useState(route === '/discover')
   const searchVersion = useRef(0)
+  const resetVersion = useRef(0)
+  const [homeVersion, setHomeVersion] = useState(0)
+  const [primaryPending, setPrimaryPending] = useState(false)
+  const refinementVersion = useRef(0)
+  const currentRefinementVersion = refinementVersion.current
   const main = useRef(null)
   const resultsArea = useRef(null)
   const revealResults = useRef(false)
   const focusOnRoute = useRef(false)
   const currentSearchVersion = searchVersion.current
+  const currentResetVersion = resetVersion.current
+  const focusNewSearch = useRef(false)
 
   function showRoute(path) {
     if (path === '/discover') setHasVisitedDiscover(true)
@@ -107,11 +85,41 @@ function App() {
 
   function navigate(path, event) {
     // keep normal link behavior for new tabs and modified clicks
-    if (event && (event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return
+    if (!plainNavigation(event)) return
     event?.preventDefault()
     if (window.location.pathname === path) return
     window.history.pushState(null, '', path)
     showRoute(path)
+  }
+
+  function resetSearch(focusInput = false) {
+    resetVersion.current += 1
+    setHomeVersion(resetVersion.current)
+    searchVersion.current += 1
+    revealResults.current = false
+    focusNewSearch.current = focusInput
+    setSearchResults(null)
+    setPrimaryPending(false)
+    try {
+      window.sessionStorage.removeItem(searchStorageKey)
+    } catch {
+      // Session storage may be unavailable.
+    }
+  }
+
+  function navigateHeader(path, event) {
+    if (!plainNavigation(event)) return
+    if (path === '/') {
+      resetSearch()
+      window.scrollTo(0, 0)
+    }
+    navigate(path, event)
+  }
+
+  function returnFromDiscover(path, event) {
+    if (!plainNavigation(event)) return
+    revealResults.current = Boolean(searchResults)
+    navigate(path, event)
   }
 
   function saveResults(results) {
@@ -125,13 +133,19 @@ function App() {
   }
 
   function showResults(results) {
+    if (currentResetVersion !== resetVersion.current) return
     searchVersion.current += 1
     saveResults(results)
   }
 
   function refineResults(results) {
-    // an older refinement may finish after a new Home search
-    if (currentSearchVersion === searchVersion.current) saveResults(results)
+    if (currentSearchVersion === searchVersion.current && currentRefinementVersion === refinementVersion.current) saveResults(results)
+  }
+
+  function changePrimaryPending(pending) {
+    if (currentResetVersion !== resetVersion.current) return
+    if (pending) refinementVersion.current += 1
+    setPrimaryPending(pending)
   }
 
   useEffect(() => {
@@ -145,7 +159,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    document.title = route === '/' ? 'Shoppie | Shop smarter' : 'Discover | Shoppie'
+    document.title = route === '/' ? 'Shoppie | Compare product prices' : 'Discover | Shoppie'
     if (!focusOnRoute.current) return
     focusOnRoute.current = false
     window.scrollTo(0, 0)
@@ -159,23 +173,31 @@ function App() {
     }
   }, [route, searchResults])
 
+  useEffect(() => {
+    if (focusNewSearch.current && route === '/') {
+      focusNewSearch.current = false
+      scrollTo(main.current?.querySelector('#product-search'))
+    }
+  }, [route, homeVersion])
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
-      <Navbar route={route} navigate={navigate} />
+      <Navbar route={route} navigate={navigateHeader} />
       <main id="main-content" ref={main} tabIndex={-1}>
         <div hidden={route !== '/'} className={searchResults ? 'home-with-results' : undefined}>
-          <Home onResults={showResults} navigate={navigate} isActive={route === '/'} />
+          <Home key={homeVersion} onResults={showResults} onPendingChange={changePrimaryPending} navigate={navigate} />
           {searchResults && (
             <div ref={resultsArea}>
-              <SearchResults key={currentSearchVersion} search={searchResults} isActive={route === '/'}
-                onNewSearch={() => scrollTo(main.current?.querySelector('#product-search'))} onRefined={refineResults} />
+              <SearchResults key={currentSearchVersion} search={searchResults} isActive={route === '/'} primaryPending={primaryPending}
+                onNewSearch={() => resetSearch(true)} onRefined={refineResults} />
             </div>
           )}
         </div>
         {hasVisitedDiscover && (
           <div hidden={route !== '/discover'}>
-            <DealsSection isActive={route === '/discover'} footer={<PageBackLink to="/" navigate={navigate} />} />
+            <DealsSection isActive={route === '/discover'} footer={<PageBackLink to="/" navigate={returnFromDiscover}
+              label={searchResults ? 'Back to search results' : undefined} />} />
           </div>
         )}
       </main>

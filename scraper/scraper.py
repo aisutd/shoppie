@@ -77,23 +77,30 @@ def unique_urls(urls):
     return unique
 
 
-def same_requested_product(original, destination):
-    """Ignore only known tracking/display parameters; preserve offer/variant keys."""
-    if identify_product(original) != identify_product(destination):
-        return False
+def offer_identity(url):
+    """Retain offer/variant selectors and ignore verified tracking/display keys."""
+    identity = identify_product(url)
     harmless = {"sr", "ref", "ref_", "qid", "sprefix", "crid", "keywords", "s",
                 "linkCode", "tag"}
-    retailer, _ = identify_product(original)
+    retailer, _ = identity
     if retailer != "amazon":
         harmless = {"ref", "ref_"}
     if retailer == "target":
         # identify_product already resolves preselect to the child TCIN. A direct
         # child canonical URL encodes that same selection in its path instead.
         harmless.add("preselect")
-    def selection(url):
-        return {key: values for key, values in parse_qs(urlsplit(url).query, keep_blank_values=True).items()
-                if key not in harmless and not key.lower().startswith("utm_")}
-    return selection(original) == selection(destination)
+    if retailer == "walmart":
+        harmless.add("athbdg")
+    selection = tuple(sorted(
+        (key, tuple(values)) for key, values in parse_qs(urlsplit(url).query, keep_blank_values=True).items()
+        if key not in harmless and not key.lower().startswith("utm_")
+        and not (retailer == "walmart" and key == "from" and values == ["/search"])
+    ))
+    return identity, selection
+
+
+def same_requested_product(original, destination):
+    return offer_identity(original) == offer_identity(destination)
 
 
 def check_page(html):

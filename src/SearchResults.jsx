@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Icon from './Icon.jsx'
 import ProductCard from './ProductCard.jsx'
 import ProductDetails from './ProductDetails.jsx'
 import Tabs from './Tabs.jsx'
+import { shoppingRequest } from './shoppingApi.js'
 
 const resultsPerBatch = 12
 
-function SearchResults({ search, onNewSearch, onRefined, isActive = true }) {
+function SearchResults({ search, onNewSearch, onRefined, isActive = true, primaryPending = false }) {
   const products = search?.products || []
   const recommendation = search?.recommendation
   const recommendedProduct = recommendation
@@ -28,67 +29,90 @@ function SearchResults({ search, onNewSearch, onRefined, isActive = true }) {
   const collection = search?.collection
   const [selectedGroup, setSelectedGroup] = useState('all')
   const [visibleCount, setVisibleCount] = useState(resultsPerBatch)
-  const groups = [{ source: 'all', name: 'All', products }, ...retailerGroups]
+  const groups = [{ source: 'all', name: 'All retailers', products }, ...retailerGroups.filter(group => group.products.length)]
   const activeGroup = groups.find(group => group.source === selectedGroup) || groups[0]
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [followUp, setFollowUp] = useState('')
   const [isRefining, setIsRefining] = useState(false)
   const [refineError, setRefineError] = useState('')
-  const visibleProducts = activeGroup.products.slice(0, visibleCount)
+  const request = useRef(null)
+  const busy = isRefining || primaryPending
+  const productName = search?.searchState?.product || search?.searchState?.requirements?.brand?.join(' ') ||
+    search?.query?.split(';')[0]?.trim() || 'Products'
+  const featured = activeGroup.products.includes(recommendedProduct) ? recommendedProduct : null
+  const visibleProducts = activeGroup.products.filter(product => product !== featured)
+    .slice(0, visibleCount - Number(Boolean(featured)))
+  const shownCount = visibleProducts.length + Number(Boolean(featured))
   const resultSource = collection?.result_source === 'hybrid' ? 'Live + stored results'
-    : collection?.result_source === 'live' ? 'Live retailer results' : 'Stored catalog'
-  const remainingQueryLength = Math.max(0, 300 - (search?.query?.trim().length || 0) - 2)
+    : collection?.result_source === 'live' ? 'Live retailer results'
+      : collection?.result_source === 'verified'
+        ? (collection.catalog_matches ? 'Recently verified + stored listings' : 'Recently verified listings')
+        : 'Stored catalog'
+  const liveIncomplete = ['busy', 'partial', 'failed', 'unavailable'].includes(collection?.status)
+  const requirements = Object.entries(search?.searchState?.requirements || {})
+  const remainingQueryLength = search?.searchState ? 300 : Math.max(0, 300 - (search?.query?.trim().length || 0) - 2)
 
   useEffect(() => {
-    if (!isActive) setSelectedProduct(null)
-  }, [isActive])
+    if (!isActive || primaryPending) setSelectedProduct(null)
+    if (primaryPending) request.current?.abort()
+  }, [isActive, primaryPending])
+  useEffect(() => () => request.current?.abort(), [])
 
   function selectGroup(group) {
     setSelectedGroup(group)
     setVisibleCount(resultsPerBatch)
   }
 
-  async function handleRefine(event) {
-    event.preventDefault()
-    const detail = followUp.trim()
-    if (!detail || isRefining) return
+  async function applyRefinement(detail) {
+    if (!detail || request.current || primaryPending) return
 
     const refinedQuery = `${search.query.trim()}; ${detail}`
+    const controller = new AbortController()
+    request.current = controller
     setIsRefining(true)
     setRefineError('')
     try {
-      const response = await fetch('/api/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: refinedQuery }),
+      const data = await shoppingRequest('/api/search', {
+        body: search.searchState
+          ? { search_state: search.searchState, refinement: detail }
+          : { query: refinedQuery, refinement: detail, previous_query: search.query },
+        signal: controller.signal,
+        message: 'Could not update this search. Please try again.',
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Could not refine this search. Please try again.')
+      if (controller.signal.aborted) return
       onRefined({
         ...search,
-        query: refinedQuery,
+        query: data.query || refinedQuery,
+        searchState: data.search_state || null,
         products: data.products || [],
         collection: data.collection || null,
         recommendation: data.recommendation ?? null,
       })
       setFollowUp('')
       setVisibleCount(resultsPerBatch)
+      setSelectedProduct(null)
+      setSelectedGroup('all')
     } catch (error) {
-      setRefineError(error.message || 'Could not reach local search. Start the local API and try again.')
+      if (!controller.signal.aborted) setRefineError(error.message)
     } finally {
+      request.current = null
       setIsRefining(false)
     }
+  }
+
+  function handleRefine(event) {
+    event.preventDefault()
+    return applyRefinement(followUp.trim())
   }
 
   return (
     <section className="page-wrap page-enter listings-page" aria-labelledby="search-results-heading">
       <div className="listings-heading">
         <div>
-          <h2 id="search-results-heading" tabIndex={-1}>Results for <span>“{search?.query}”</span></h2>
+          <h2 id="search-results-heading" tabIndex={-1}>{productName}</h2>
           <p className="page-description" aria-live="polite">
             {products.length} {products.length === 1 ? 'product' : 'products'} matched
-            {' · '}{resultSource}
-            {collection?.result_source === 'hybrid' && ` (${collection.live_matches} live, ${collection.catalog_matches} stored)`}
+            {collection && products.length > 0 && ` · ${resultSource}`}
           </p>
         </div>
         <div className="refinement">
@@ -96,47 +120,58 @@ function SearchResults({ search, onNewSearch, onRefined, isActive = true }) {
             <label htmlFor="follow-up-search">Refine search</label>
             <button className="text-link" type="button" onClick={onNewSearch}>New search <Icon name="arrow" /></button>
           </div>
-          <form className="search-form" role="search" onSubmit={handleRefine} aria-busy={isRefining}>
+          <form className="search-form" role="search" aria-label="Refine results" onSubmit={handleRefine} aria-busy={busy}>
             <Icon name="search" />
             <input id="follow-up-search" name="followUp" type="text" value={followUp}
-              onChange={event => setFollowUp(event.target.value)} maxLength={remainingQueryLength}
-              required disabled={remainingQueryLength === 0 || isRefining} placeholder="e.g. under $1,200" />
-            <button type="submit" className="action-button" disabled={isRefining || remainingQueryLength === 0 || !followUp.trim()}>
-              {isRefining ? 'Refining…' : 'Update search'}
+              onChange={event => { setFollowUp(event.target.value); setRefineError('') }} maxLength={remainingQueryLength}
+              required readOnly={busy} disabled={remainingQueryLength === 0}
+              aria-describedby={refineError ? 'refinement-error' : undefined} placeholder="e.g. under $200" />
+            <button type="submit" className="action-button" disabled={busy || remainingQueryLength === 0 || !followUp.trim()}>
+              {isRefining ? 'Updating…' : 'Apply'}
             </button>
           </form>
           {remainingQueryLength === 0 && <p className="field-feedback">Start a new search to enter more details.</p>}
-          {refineError && <p className="field-feedback error-text" role="alert">{refineError}</p>}
+          {isRefining && <p className="field-feedback" role="status">Updating results. Your previous matches are shown below.</p>}
+          {refineError && <p id="refinement-error" className="field-feedback error-text" role="alert">{refineError}</p>}
         </div>
       </div>
-      {recommendedProduct && (
+      {requirements.length > 0 && (
+        <ul className="active-requirements" aria-label="Active search requirements">
+          {requirements.map(([field, values]) => (
+            <li key={field}>
+              <button type="button" className="requirement-chip" disabled={busy}
+                aria-label={"Remove " + field} onClick={() => applyRefinement("remove " + field)}>
+                <span>{values.join(' · ')}</span> <Icon name="close" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {featured && (
         <section className="search-recommendation" aria-labelledby="search-recommendation-heading">
-          <ProductCard product={recommendedProduct} onPreview={setSelectedProduct} />
           <div>
             <h3 id="search-recommendation-heading">Recommended product</h3>
-            <p><strong>Why this product?</strong> {recommendation.reason}</p>
-            {recommendedProduct.match_reason && <p>{recommendedProduct.match_reason}</p>}
+            <p>{recommendation.reason}</p>
           </div>
+          <ProductCard product={featured} onPreview={setSelectedProduct} />
         </section>
       )}
-      {collection && (
-        <div className="collection-status" role="status">
-          <p>{collection.message}</p>
-          {collection.errors?.length > 0 && (
-            <details>
-              <summary>Collection details</summary>
-              <ul>{collection.errors.map((message, index) => <li key={index}>{message}</li>)}</ul>
-            </details>
-          )}
-        </div>
+      {products.length > 0 && products.every(product => ['used', 'open box', 'refurbished', 'restored'].includes(product.condition)) &&
+        <p className="field-feedback">Only secondhand, refurbished, restored, or open-box listings matched.</p>}
+      {(collection?.errors?.length > 0 || liveIncomplete) && (
+        <details className="collection-status">
+          <summary>{liveIncomplete ? 'Some live results may be unavailable' : 'Search details'}</summary>
+          {collection.message && <p>{collection.message}</p>}
+          <ul>{collection.errors?.map((message, index) => <li key={index}>{message}</li>)}</ul>
+        </details>
       )}
-      <Tabs id="retailers" label="Filter results by retailer" selected={activeGroup.source}
+      {groups.length > 1 && <Tabs id="retailers" label="Filter results by retailer" selected={activeGroup.source}
         onSelect={selectGroup} items={groups.map(group => ({
           id: group.source, label: group.name, count: group.products.length,
-        }))} />
+        }))} />}
       {groups.map(group => (
-        <div key={group.source} id={`retailers-panel-${group.source}`} role="tabpanel"
-          aria-labelledby={`retailers-tab-${group.source}`} hidden={group !== activeGroup}>
+        <div key={group.source} id={`retailers-panel-${group.source}`} role={groups.length > 1 ? 'tabpanel' : undefined}
+          aria-labelledby={groups.length > 1 ? `retailers-tab-${group.source}` : undefined} hidden={group !== activeGroup}>
           {group === activeGroup && (group.products.length ? (
             <>
               <div className="listing-grid">
@@ -145,8 +180,8 @@ function SearchResults({ search, onNewSearch, onRefined, isActive = true }) {
               </div>
               {group.products.length > resultsPerBatch && (
                 <div className="result-batching">
-                  <p role="status">Showing {visibleProducts.length} of {group.products.length} matches</p>
-                  <button type="button" className="secondary-button" disabled={visibleProducts.length === group.products.length}
+                  <p role="status">Showing {shownCount} of {group.products.length} matches</p>
+                  <button type="button" className="secondary-button" disabled={shownCount === group.products.length}
                     onClick={() => setVisibleCount(count => count + resultsPerBatch)}>Load more</button>
                 </div>
               )}
@@ -154,7 +189,7 @@ function SearchResults({ search, onNewSearch, onRefined, isActive = true }) {
           ) : (
             <div className="state-box">
               <h2>{group.source === 'all' ? 'No matching products' : `No matching ${group.name} listings`}</h2>
-              <p>Try a product name or model number. Live searches may not return a listing that meets every specification.</p>
+              <p>{requirements.length ? 'Try removing a requirement or widening your price range.' : 'Try a more specific product name or model number.'}</p>
             </div>
           ))}
         </div>

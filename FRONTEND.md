@@ -21,49 +21,54 @@ npm run preview
 
 ## Local AI product search
 
-Each `/api/search` request searches Best Buy and Walmart and selects up to eight
-distinct candidates across both retailers. Best Buy candidates are collected
-from their product pages; Walmart candidates use the title, current price,
-image, and product URL shown in Walmart's search result cards. The collector
-validates records and upserts them into `public.products`. The current matching
-logic then ranks this request's collected candidates, so a five-minute catalog
-cache cannot hide new listings. No additional database tables are required.
+A primary search sends `{"query":"MacBook Air"}` to `POST /api/search`.
+The response includes `search_state` and an active-requirements summary. For a
+follow-up send the returned `search_state` with `"refinement":"under 200"`.
+A new constraint for the same field replaces the prior one by default. Use
+phrases such as `also under 200` to intersect a limit, `remove budget` to
+clear pricing requirements, or `start a new search for headphones` to reset.
+Contradictory requirements return a validation message before discovery.
+Legacy text-only requests remain supported.
 
-When discovery is blocked, fails, or returns no products, the API searches the
-stored catalog instead. The response's `collection` object and the result-page
-notice explicitly identify live vs. stored results and partial collection/save
-failures. A failed save can still return a validated fresh result, but its save
-is not reported as confirmed. Existing products are never deleted by a search.
+Unrestricted product searches normally start Best Buy and Walmart discovery.
+A retailer restriction scopes live discovery and catalog matches to that
+retailer. A price-only narrowing can reuse recent save-confirmed listings
+when each in-scope live retailer already has sufficient eligible products.
+Broader queries and refinements with an insufficient pool run discovery.
+Best Buy candidates use product pages or verified same-offer recovery cards.
+Walmart uses search cards. The collector validates and upserts eligible
+listings, reads back confirmed saves, and merges them with eligible stored
+results. Each response distinguishes new live, recently verified, and stored
+matches. Search does not delete catalog products.
 
-Ollama is used as a slower fallback when no direct matches are found. For fresh
-candidates, model-expanded matching remains restricted to those candidates; it
-does not introduce unrelated catalog rows. Price phrases such as
-`under $1,000`, `at most 500`, `over $200`, and `between $100 and $300` filter
-the catalog by its stored product price.
-When a query names a category present in the catalog, results are restricted
-to matching categories so description keywords do not surface unrelated items.
-Memory requests such as `at least 16 GB RAM` are checked against memory values
-associated with `memory` or `RAM` in each product's title or description; a
-matching number elsewhere in the name or a storage capacity does not satisfy it.
-Queries using `cheap`, `affordable`, or similar terms return the lowest-priced
-subset of the products that match the query and any explicit filters.
-Keep `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `scraper/.env`; the key is
-read only by the local Python API and is never sent to the browser.
+The API filters product identity, condition, brand, retailer, and recognized
+specifications before ranking. Default ordering groups verified new listings
+first, unknown condition next, and refurbished, restored, used, and open-box
+listings afterward. Explicit budget ranking uses price among eligible matches.
+Ollama can supply fallback terms within the eligible pool. With
+`SHOPPIE_ENABLE_SBERT=1` and locally cached MiniLM weights, SBERT reranks
+keyword matches. Keyword ranking remains available if the model fails.
 
-The homepage's “Lowest current prices,” “Deep discounts,” and “Recently observed”
-sections load catalog rows through the local `/api/deals` endpoint. The same
-endpoint searches Best Buy and Walmart for laptops, monitors, phones,
-headphones, gaming controllers, toys, and kitchen items. Retailer shelves show
-the current search-card listings, and the deep-discounts shelf includes only
-offers where a retailer explicitly provides a higher regular price. These live
-homepage picks are not written to the catalog. Search results are grouped by
-Best Buy and Walmart source, with up to eight products from each retailer.
+Discover loads diversified stored collections through `/api/deals`. Budget
+Finds picks lower-priced listings within categories. Recently Observed uses
+the actual scrape timestamps. Retailer picks cap repeated product families,
+and their search boxes can request current offers. Discounts require explicit
+regular and current retailer prices for the same listing. The catalog stores
+current observations and does not require a new schema for search refinement.
 
-The catalog stores current prices and observation times, not price history,
-regular prices, or release dates. Accordingly, the first section ranks current
-catalog prices, verified discounts use only retailer comparison prices, and the
-last section shows recently observed products rather than claiming a verified
-release date.
+Discover category requests use `/api/deals?category=<id>`. The API returns the
+available category groups and selects each collection from all eligible catalog
+rows in that category. Category clicks use the catalog cache. Retailer search
+boxes search across categories at their retailer.
+
+Product descriptions come from listing metadata, published specifications, or
+offer-matched search card data. Walmart can supplement missing details with a
+bounded, cached lookup during discovery. Opening a product preview uses the
+data in the result. Missing descriptions and images are omitted from the
+exact-URL upsert so a sparse observation can preserve earlier details.
+
+Keep `SUPABASE_URL` and `SUPABASE_SECRET_KEY` in `scraper/.env`. The key is read
+only by the local Python API.
 
 1. Install Ollama, then download the model with `ollama pull qwen2.5-coder:1.5b`.
 2. Install the Python dependencies with `python -m pip install -r requirements.txt`.

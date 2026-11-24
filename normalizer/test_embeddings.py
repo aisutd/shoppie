@@ -1,4 +1,4 @@
-from normalizer.embeddings import semantic_score
+from normalizer import embeddings
 
 
 products = [
@@ -30,13 +30,15 @@ products = [
 
 query = "apple laptop with m5 and 16gb ram"
 
-results = []
 
-for product in products:
-    score = semantic_score(query, product)
-    results.append((score, product["title"]))
+def test_semantic_scores_batch_query_and_product_text(monkeypatch):
+    class Encoder:
+        def encode(self, texts, **options):
+            assert texts[0] == query
+            assert "RAM: 16GB" in texts[1]
+            assert "Dell Latitude" in texts[3]
+            assert options["normalize_embeddings"]
+            return [[1., 0.], [1., 0.], [0.6, 0.8], [0., 1.]]
 
-results.sort(reverse=True)
-
-for score, title in results:
-    print(f"{score:.3f} - {title}")
+    monkeypatch.setattr(embeddings, "_model", Encoder)
+    assert embeddings.semantic_scores(query, products) == [1., 0.6, 0.]

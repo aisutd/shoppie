@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
-from scraper.tech_scraper import check_page, clean_url, identify_product
+from scraper.tech_scraper import check_page, clean_url, identify_product, labeled_description
 
 
 SEARCH_ROOT = "https://www.bestbuy.com/site/searchpage.jsp"
@@ -79,7 +79,7 @@ def parse_search_cards(html):
                     regular_price = format(regular_value, ".2f")
         image = card.select_one('img[data-testid="product-image"], .product-image img')
         records[url] = {
-            "title": titles[0].get_text(" ", strip=True), "description": None,
+            "title": titles[0].get_text(" ", strip=True), "description": labeled_description(card),
             "image_url": urljoin(SEARCH_ROOT, image["src"]) if image and image.get("src") else None,
             "price": amount[1:].replace(",", ""), "currency": "USD",
             "regular_price": regular_price,
