@@ -2,6 +2,7 @@
 import re
 
 from scraper.search_intent import product_type
+from scraper.product_attributes import ATTRIBUTE_PATTERNS, NON_PRICE_UNITS
 
 BRANDS = "acer|apple|asus|bose|canon|cuisinart|dell|dyson|epson|hp|lenovo|lg|nike|ninja|philips|samsung|sony|thinkpad"
 RETAILERS = {"best buy": "bestbuy.com", "walmart": "walmart.com", "amazon": "amazon.com", "target": "target.com"}
@@ -13,11 +14,12 @@ CONDITIONS = {
     "new": r"brand[- ]new|new",
 }
 CONDITION_WORDS = "|".join(CONDITIONS.values())
-AMOUNT = r"\$?\s*\d[\d,]*(?:\.\d{1,2})?(?![\d.,])(?:\s*(?:usd|dollars?)\b)?(?!\s*(?:gb|tb|hz|inches?)\b)"
+AMOUNT = rf"\$?\s*\d[\d,]*(?:\.\d{{1,2}})?(?![\d.,])(?:\s*(?:usd|dollars?)\b)?(?!\s*[- ]?\s*(?:{NON_PRICE_UNITS})\b)"
 LOW = r"(?:over|above|more than|greater than|at least|minimum(?: of)?|min)"
 HIGH = r"(?:under|below|less than|cheaper than|at most|up to|maximum(?: of)?|max|no more than|not more than)"
 QUALIFIER = r"(?:at least|at most|up to|under|over|below|above|exactly|minimum(?: of)?|maximum(?: of)?)"
 FIELDS = {
+    **ATTRIBUTE_PATTERNS,
     "budget range": rf"\bbetween\s+{AMOUNT}\s+(?:and|to)\s+{AMOUNT}",
     "minimum price": rf"\b{LOW}\s+{AMOUNT}",
     "maximum price": rf"\b{HIGH}\s+{AMOUNT}|\bbudget\s*(?:is|to|of|:|=)?\s*{AMOUNT}",

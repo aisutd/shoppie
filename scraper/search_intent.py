@@ -12,7 +12,7 @@ PRODUCT_TYPES = (
     ("monitor_accessories", r"\bmonitor\s+(?:stands?|arms?|mounts?)\b"),
     ("laptop_accessories", r"\b(?:laptop|macbook)(?:\s+(?:air|pro))?\s+(?:stands?|cases?|sleeves?|chargers?|backpacks?|bags?|covers?|adapters?|docks?)\b"),
     ("trading_cards", r"\b(?:trading|pok[eé]mon)\s+cards?\b|\bpok[eé]mon\s+(?:tcg|booster)\b"),
-    ("building_sets", r"\b(?:lego|building sets?|building bricks?)\b"),
+    ("building_sets", r"\b(?:legos?|building sets?|building bricks?)\b"),
     ("mugs", r"\bmugs?\b"),
     ("coffee_makers", r"\b(?:coffee makers?|espresso machines?)\b"),
     ("vacuum_cleaners", r"\bvacuum(?: cleaners?)?\b"),

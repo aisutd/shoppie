@@ -1,0 +1,17 @@
+# Add to the base compose.yaml only when demonstrating Ollama as well.
+services:
+  shoppie:
+    environment:
+      SHOPPIE_ENABLE_OLLAMA: "1"
+      OLLAMA_URL: http://ollama:11434/api/chat
+    depends_on:
+      ollama:
+        condition: service_started
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama-models:/root/.ollama
+    # Internal-only service: no Ollama port is exposed to your LAN.
+    # CPU inference works without GPU-specific Docker configuration.
+volumes:
+  ollama-models:

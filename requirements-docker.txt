@@ -1,0 +1,5 @@
+# Core collector versions match the existing classroom requirements.
+-r scraper/requirements.txt
+# Pin the ML dependency family for the submission image.
+sentence-transformers==6.3.0
+transformers==5.24.1

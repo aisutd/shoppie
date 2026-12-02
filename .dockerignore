@@ -1,0 +1,34 @@
+# Allowlist the build inputs; credentials, Git, fixtures, environments, downloaded
+# pages, databases, artifacts and local dependencies never enter the context.
+**
+!Dockerfile
+!.dockerignore
+!requirements-docker.txt
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!tailwind.config.js
+!postcss.config.js
+!local_search_api.py
+!web_static.py
+!src/
+!src/**
+!public/
+!public/**
+!scraper/
+!scraper/*.py
+!scraper/requirements.txt
+!normalizer/
+!normalizer/*.py
+**/.env
+**/.env.*
+**/.env-*
+**/node_modules/**
+**/__pycache__/**
+**/test_*.py
+**/*.test.cjs
+**/*.db
+**/*.sqlite*
+**/*.pem
+**/*.key

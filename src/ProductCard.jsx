@@ -72,6 +72,24 @@ export function ProductMeta({ product, name }) {
   )
 }
 
+export function PriceFreshness({ product }) {
+  const observed = typeof product.scraped_at === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:\d{2})$/.test(product.scraped_at)
+    ? new Date(product.scraped_at) : null
+  const validTime = observed && Number.isFinite(observed.getTime()) && observed.getTime() <= Date.now() + 300000
+  // Timestamps alone never establish that a listing was fetched in this search.
+  const status = product.is_reference ? 'reference' : product.price_freshness
+  const label = status === 'live' ? 'Checked live' : status === 'verified' ? 'Reused verified price'
+    : status === 'reference' ? 'Retailer reference' : 'Stored price'
+  return (
+    <p className={`price-freshness price-freshness-${status === 'live' ? 'live' : 'stored'}`}>
+      {label} · {validTime
+        ? <time dateTime={product.scraped_at}>{observed.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+        : 'Check time unavailable'}
+    </p>
+  )
+}
+
 export default function ProductCard({ product, onPreview, layout = 'listing', retailer, badge }) {
   const name = retailerName(product, retailer || 'Catalog')
   return (
@@ -87,6 +105,14 @@ export default function ProductCard({ product, onPreview, layout = 'listing', re
             }}>{product.title}</button></h3>
           {badge && <span className="observation-badge">{badge}</span>}
           <Price product={product} />
+          <PriceFreshness product={product} />
+          {Number.isFinite(product.relevance_score) && (
+            <span className="match-score" title="Text relevance: 65% keyword matching and 35% semantic similarity. A ranking score, not purchase confidence.">
+              <span>Match score</span>
+              <span className="match-score-track" aria-hidden="true"><span style={{ width: `${Math.min(1, Math.max(0, product.relevance_score)) * 100}%` }} /></span>
+              <strong>{product.relevance_score.toFixed(3)}</strong>
+            </span>
+          )}
         </div>
       </div>
       {product.product_url && (

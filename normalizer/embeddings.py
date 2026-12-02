@@ -58,12 +58,16 @@ def semantic_score(query, product):
     return semantic_scores(query, [product])[0]
 
 
-def semantic_scores(query, products):
+def semantic_scores(query, products, query_embedding=None):
     """Encode the query once and batch listings; return scores in input order."""
-    texts = [query, *(build_product_text(product) for product in products)]
-    if len(texts) == 1:
+    texts = [build_product_text(product) for product in products]
+    if not texts:
         return []
+    if query_embedding is None:
+        texts.insert(0, query)
     vectors = _model().encode(texts, normalize_embeddings=True, show_progress_bar=False)
+    if query_embedding is None:
+        query_embedding, vectors = vectors[0], vectors[1:]
     # Unit-length vectors make the dot product equivalent to cosine similarity.
-    return [fsum(float(a) * float(b) for a, b in zip(vectors[0], row, strict=True))
-            for row in vectors[1:]]
+    return [fsum(float(a) * float(b) for a, b in zip(query_embedding, row, strict=True))
+            for row in vectors]

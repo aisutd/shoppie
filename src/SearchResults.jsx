@@ -150,8 +150,9 @@ function SearchResults({ search, onNewSearch, onRefined, isActive = true, primar
       {featured && (
         <section className="search-recommendation" aria-labelledby="search-recommendation-heading">
           <div>
-            <h3 id="search-recommendation-heading">Recommended product</h3>
+            <h3 id="search-recommendation-heading">Why this pick</h3>
             <p>{recommendation.reason}</p>
+            {recommendation.tradeoff && <p className="recommendation-tradeoff">{recommendation.tradeoff}</p>}
           </div>
           <ProductCard product={featured} onPreview={setSelectedProduct} />
         </section>
