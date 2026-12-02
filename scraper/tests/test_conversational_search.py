@@ -210,6 +210,11 @@ def test_reuse_only_recent_verified_candidates_and_discover_on_broader_turn(cata
     ])
     _, initial = submit(query="MacBook Air")
     _, narrowed = submit(search_state=initial["search_state"], refinement="under 200")
+    fresh_urls = {row['product_url'] for row in fresh}
+    assert all(row['price_freshness'] == ('live' if row['product_url'] in fresh_urls else 'stored')
+               for row in initial['products'])
+    assert all(row['price_freshness'] == ('verified' if row['product_url'] in fresh_urls else 'stored')
+               for row in narrowed['products'])
     assert collect.call_count == 1
     assert narrowed["collection"]["verified_matches"] == 4
     assert narrowed["collection"]["live_matches"] == 0

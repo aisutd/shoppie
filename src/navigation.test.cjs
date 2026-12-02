@@ -495,6 +495,54 @@ test('results show a product heading, one featured offer, and an actionable conf
   assert.equal(find(draw(), n => n.props?.role === 'alert').props.children[0], 'Change or remove one price limit.')
 })
 
+test('model debug status is not shown in the results interface', () => {
+  const render = ml => harness('SearchResults.jsx').render({
+    search: { query: 'laptop', products: [], collection: { ml } },
+  })
+  const tree = render({ sbert_enabled: true, sbert_used: true, ollama_enabled: false, ollama_used: false })
+  assert.equal(find(tree, n => n.props?.['aria-label'] === 'Machine learning usage'), undefined)
+  assert.doesNotMatch(JSON.stringify(tree), /MiniLM:|Ollama:|ML relevance:/)
+})
+
+test('scored cards have a compact match badge with precision kept in a tooltip', () => {
+  const view = harness('ProductCard.jsx')
+  const tree = view.render({ product: { title:'Monitor', price:75, relevance_score:.647 }, onPreview:()=>{} })
+  const badge = find(tree, n => n.props?.className === 'match-score')
+  assert.ok(badge)
+  assert.equal(find(badge, n => n.type === 'strong').props.children[0], '0.647')
+  assert.match(badge.props.title, /not purchase confidence/)
+})
+
+test('every product card includes an observation label, including the featured layout', () => {
+  for (const layout of ['listing', 'collection', 'featured']) {
+    const tree = harness('ProductCard.jsx').render({ product: { title: 'Mug', price: 10 }, layout })
+    assert.ok(find(tree, n => typeof n.type === 'function' && n.type.name === 'PriceFreshness'))
+  }
+})
+
+test('freshness distinguishes live, reused, and stored observations without guessing from dates', () => {
+  const timestamp = new Date(Date.now() - 3600000).toISOString()
+  for (const [status, label] of [['live', 'Checked live'], ['verified', 'Reused verified price'],
+    ['stored', 'Stored price'], [undefined, 'Stored price']]) {
+    const tree = harness('ProductCard.jsx').renderExport('PriceFreshness', {
+      product: { scraped_at: timestamp, price_freshness: status },
+    })
+    assert.ok(JSON.stringify(tree).includes(label))
+    assert.equal(find(tree, n => n.type === 'time').props.dateTime, timestamp)
+    if (status === undefined) assert.ok(!JSON.stringify(tree).includes('Checked live'))
+  }
+})
+
+test('missing, invalid, timezone-free, and future observation times are not presented as recent', () => {
+  const future = new Date(Date.now() + 86400000).toISOString()
+  for (const timestamp of [null, '', 'not-a-date', '2026-11-01T12:00:00', future]) {
+    const tree = harness('ProductCard.jsx').renderExport('PriceFreshness', { product: { scraped_at: timestamp } })
+    assert.equal(find(tree, n => n.type === 'time'), undefined)
+    assert.ok(JSON.stringify(tree).includes('Check time unavailable'))
+    assert.ok(!JSON.stringify(tree).includes('Invalid Date'))
+  }
+})
+
 test('Discover sort preserves original order and keeps missing prices last', () => {
   const view = harness('DealsSection.jsx', {}, '\nexport { sortProducts };')
   const products = [{ price: null }, { price: 120 }, { price: 25 }]

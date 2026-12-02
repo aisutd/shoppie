@@ -1,0 +1,11 @@
+# Optional convenience; Ali only needs Dockerfile and the docker run command.
+services:
+  shoppie:
+    build: .
+    image: shoppie:submission
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - scraper/.env
+    init: true
+    stop_grace_period: 15s

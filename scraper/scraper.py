@@ -1,6 +1,7 @@
 """Retrieve public laptop pages and extract fields without database access."""
 
 import json
+import os
 import re
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -174,7 +175,8 @@ class BrowserSession:
         if self.browser is None:
             from playwright.sync_api import sync_playwright
             playwright = self.stack.enter_context(sync_playwright())
-            self.browser = self.stack.enter_context(playwright.chromium.launch(channel="chrome", headless=True))
+            channel = os.getenv("SHOPPIE_BROWSER_CHANNEL", "chrome")
+            self.browser = self.stack.enter_context(playwright.chromium.launch(channel=channel, headless=True))
         return self.browser.new_page()
 
 

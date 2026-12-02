@@ -11,6 +11,9 @@ from scraper import live_search
 
 @pytest.fixture(autouse=True)
 def offline_without_real_credentials(monkeypatch):
+    import local_search_api as api
+    monkeypatch.setattr(api, 'embed_query', lambda query: [1.0, 0.0])
+    monkeypatch.delenv('SHOPPIE_REQUIRE_SBERT', raising=False)
     for name in ("SUPABASE_URL", "SUPABASE_SECRET_KEY", "SUPABASE_PUBLISHABLE_KEY",
                  "SUPABASE_KEY", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"):
         monkeypatch.delenv(name, raising=False)

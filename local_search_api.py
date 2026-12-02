@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import unicodedata
+from contextvars import ContextVar
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -19,7 +20,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from normalizer.embeddings import semantic_scores
+from normalizer.embeddings import embed_query, semantic_scores
+from web_static import serve_frontend
+from scraper.recommendation import explain_pick
+from scraper.product_attributes import (
+    NON_PRICE_UNITS, matches_attributes, numeric_rules, requirements as attribute_requirements,
+)
 from scraper.categories import GROUPS, category_navigation, category_path
 from scraper.config import ConfigurationError, load_database_config
 from scraper.live_search import CollectedProduct, collect_live_products, infer_category, product_category
@@ -32,10 +38,10 @@ from scraper.walmart_search import WalmartDiscoveryError, discover_walmart_produ
 from scraper.search_intent import apply_requirements, listing_type, parse_requirements, product_type, value_matches
 
 
-HOST = "127.0.0.1"
-PORT = 8001
+HOST = os.getenv("SHOPPIE_HOST", "127.0.0.1")
+PORT = int(os.getenv("PORT", "8001"))
 logger = logging.getLogger(__name__)
-OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434/api/chat")
 MODEL = "qwen2.5-coder:1.5b"
 MAX_BODY_BYTES = 8_192
 CATALOG_CACHE_SECONDS = 300
@@ -43,6 +49,7 @@ CATALOG_PAGE_SIZE = 500
 MODEL_LOOKUP_LIMIT = 60
 FUZZY_TOKEN_THRESHOLD = 0.72
 SEMANTIC_WEIGHT = 0.35
+_ml_usage = ContextVar("shoppie_ml_usage", default=None)
 # These manufacturer names in typed product searches are explicit identity evidence.
 SEARCH_BRANDS = {"acer", "apple", "asus", "bose", "dell", "hp", "lenovo", "lg", "samsung", "sony"}
 SEARCH_STOP_WORDS = {
@@ -72,6 +79,8 @@ _verified_lock = threading.Lock()
 
 
 def interpret_query(query):
+    if os.getenv("SHOPPIE_ENABLE_OLLAMA", "1") == "0":
+        raise ValueError("Optional Ollama expansion is disabled.")
     response = requests.post(
         OLLAMA_URL,
         json={
@@ -111,6 +120,8 @@ def interpret_query(query):
             break
     if not safe_terms:
         raise ValueError("The local model did not return any search terms.")
+    if _ml_usage.get() is not None:
+        _ml_usage.get()["ollama_used"] = True
     return safe_terms
 
 
@@ -377,6 +388,7 @@ def validate_retailer_products(products):
             and regular_price > current_price
         ):
             record["regular_price"] = format(regular_price, ".2f")
+        record['price_freshness'] = 'live'
         validated.append(record)
     return validated
 
@@ -389,6 +401,7 @@ def normalize_tokens(value):
         "megabyte": "mb", "megabytes": "mb", "mib": "mb",
         "terabyte": "tb", "terabytes": "tb", "tib": "tb",
         "ram": "memory",
+        "legos": "lego",
     }
     normalized = []
     for token in tokens:
@@ -493,11 +506,7 @@ def filter_by_category(query, products, category_source=None):
 
 def is_non_price_unit_after(match, query):
     remainder = query[match.end():].lstrip()
-    units = (
-        r"(?i)(?:gb|gib|gigabytes?|mb|mib|megabytes?|tb|tib|terabytes?|"
-        r"kb|kilobytes?|ram|memory|cores?|threads?|ghz|mhz|hz|watts?|"
-        r"w|inches?|inch|cm|mm|kg|lbs?|pounds?|grams?|years?)\b"
-    )
+    units = rf"(?i)[- ]?\s*(?:{NON_PRICE_UNITS})\b"
     return bool(re.match(units, remainder))
 
 
@@ -590,6 +599,8 @@ def apply_identity_requirements(query, products):
     family = re.search(r"\bmacbook\s+(air|pro)\b", query, re.I)
     filtered = []
     for product in apply_requirements(query, products):
+        if not matches_attributes(product, attribute_requirements(query)):
+            continue
         title = str(product.get("title") or "")
         title_chips = {" ".join(m.group().lower().split()) for m in re.finditer(chip_pattern, title, re.I)}
         if requested_chips and not requested_chips.issubset(title_chips):
@@ -726,13 +737,19 @@ def apply_price_condition(products, condition):
     return filtered
 
 
+class MLUnavailableError(RuntimeError):
+    """Required demo model failed; do not claim keyword-only output is ML."""
+
+
 def rerank_keyword_matches(query, ranked):
     """Blend keyword and semantic relevance for eligible listings."""
-    if len(ranked) < 2 or os.getenv("SHOPPIE_ENABLE_SBERT") != "1":
+    if not ranked or os.getenv("SHOPPIE_ENABLE_SBERT") != "1":
         return ranked
 
     try:
-        scores = semantic_scores(query, [product for _, product in ranked])
+        vector = (_ml_usage.get() or {}).get("_query_vector")
+        options = {"query_embedding": vector} if vector is not None else {}
+        scores = semantic_scores(query, [product for _, product in ranked], **options)
         if len(scores) != len(ranked) or not all(math.isfinite(score) for score in scores):
             raise ValueError("Unexpected semantic scores")
         blended = [
@@ -741,11 +758,17 @@ def rerank_keyword_matches(query, ranked):
             for (keyword, _), semantic in zip(ranked, scores, strict=True)
         ]
     except Exception as error:
+        if os.getenv("SHOPPIE_REQUIRE_SBERT") == "1":
+            raise MLUnavailableError("MiniLM scoring failed. Check the cached model before retrying.") from error
         logger.warning("SBERT unavailable (%s); using keyword ranking.", type(error).__name__)
         return ranked
 
     order = sorted(range(len(ranked)), key=blended.__getitem__, reverse=True)
-    return [(ranked[index][0], {**ranked[index][1], "_sbert_ranked": True}) for index in order]
+    if _ml_usage.get() is not None:
+        _ml_usage.get()["sbert_used"] = True
+    return [(ranked[index][0], {**ranked[index][1], "_sbert_ranked": True,
+             "semantic_score": float(scores[index]), "keyword_score": ranked[index][0],
+             "relevance_score": blended[index]}) for index in order]
 
 
 def condition_priority(product):
@@ -790,12 +813,19 @@ def check_conflicts(state):
         for upper in memory:
             if impossible_bounds({**lower, **{key: value for key, value in upper.items() if key.startswith("maximum")}}):
                 raise ValueError("The memory requirements conflict. Change or remove one RAM requirement.")
-    for field in ("screen size", "refresh rate", "storage"):
+    if len({value.casefold() for value in fields.get('material', [])}) > 1:
+        raise ValueError('The material requirements conflict. Change or remove one material requirement.')
+    for field in ("screen size", "refresh rate", "storage", "piece count", "capacity", "pack size"):
         rules = (
+            numeric_rules(fields, field) if field in {'piece count', 'capacity', 'pack size'} else
             [(storage_amount(rule), storage_comparison(rule)) for rule in fields.get(field, [])]
             if field == "storage" else
             [(amount, operator) for _, amount, operator in parse_requirements(" ".join(fields.get(field, [])))["specs"]]
         )
+        if field in {'piece count', 'capacity', 'pack size'} and any(
+                amount <= 0 or field != 'capacity' and amount != amount.to_integral_value()
+                for amount, _ in rules):
+            raise ValueError(f'The {field} must be a positive ' + ('quantity.' if field == 'capacity' else 'whole number.'))
         minimums = [amount for amount, operator in rules if
                     operator == "exactly" or operator in {"at least", "over", "above"} or operator.startswith("minimum")]
         maximums = [amount for amount, operator in rules if operator in {"exactly", "at most", "up to", "under", "below"}]
@@ -836,6 +866,8 @@ def matches_storage(product, rules):
 
 def meets_search_state(state, product, checks=None):
     fields = state["requirements"]
+    if not matches_attributes(product, fields):
+        return False
     title = str(product.get("title") or "")
     title_tokens = set(normalize_tokens(title))
     if title_tokens & {"iphone", "macbook", "ipad"}:
@@ -940,7 +972,7 @@ def search_products(query, catalog=None, allow_model=True, state=None):
     if ranked:
         if cheap_preference:
             return select_cheap_products([product for _, product in ranked])
-        if candidate_scope and allow_model:
+        if candidate_scope and allow_model and _ml_usage.get() is None:
             ranked = rerank_keyword_matches(original_query, ranked)
         ranked.sort(key=lambda item: condition_priority(item[1]))
         return [product for _, product in ranked]
@@ -1091,6 +1123,18 @@ def result_counts(products, fresh):
     }
 
 
+def price_freshness(products, fresh=(), verified=()):
+    """Request provenance, not a guess based on a recent database timestamp.
+
+    Return copies so live/verified flags never leak into the shared catalog.
+    scraped_at remains the observation time; no new timestamp is invented.
+    """
+    live_urls = {row['product_url'] for row in fresh}
+    verified_urls = {row['product_url'] for row in verified}
+    return [{**row, 'price_freshness': 'live' if row['product_url'] in live_urls else
+             'verified' if row['product_url'] in verified_urls else 'stored'} for row in products]
+
+
 def verified_key(state):
     return json.dumps(state, sort_keys=True)
 
@@ -1119,7 +1163,57 @@ def reuse_verified(previous, state):
     return matches if all(sum(row["source"] == source for row in matches) >= 2 for source in sources) else []
 
 
+def _with_search_ml(query, search, state=None):
+    """Track successful ML use independently for each request/thread."""
+    usage = {
+        "sbert_enabled": os.getenv("SHOPPIE_ENABLE_SBERT") == "1",
+        "sbert_used": False,
+        "query_encoded": False,
+        "ollama_enabled": os.getenv("SHOPPIE_ENABLE_OLLAMA", "1") != "0",
+        "ollama_used": False,
+    }
+    token = _ml_usage.set(usage)
+    try:
+        if os.getenv("SHOPPIE_REQUIRE_SBERT") == "1" and not usage["sbert_enabled"]:
+            raise MLUnavailableError("The demo requires MiniLM. Enable SHOPPIE_ENABLE_SBERT.")
+        if usage["sbert_enabled"]:
+            try:
+                vector = embed_query(query)
+                if not len(vector) or not all(math.isfinite(float(x)) for x in vector):
+                    raise ValueError("Invalid query embedding")
+                usage["_query_vector"] = vector
+                usage["query_encoded"] = True
+            except Exception as error:
+                if os.getenv("SHOPPIE_REQUIRE_SBERT") == "1":
+                    raise MLUnavailableError("MiniLM query encoding failed. Check the cached model.") from error
+                logger.warning("MiniLM query encoding unavailable (%s)", type(error).__name__)
+        response = search()
+        products = response.get("products", [])
+        if products and usage["query_encoded"]:
+            ranked = [(fuzzy_match(query, product)[0], product) for product in products]
+            ranked = rerank_keyword_matches(query, ranked)
+            products = [product for _, product in ranked]
+            if parse_cheap_preference(query)[0] or state and state["requirements"].get("ranking"):
+                products.sort(key=lambda product: float(product["price"]))
+            else:
+                products.sort(key=condition_priority)
+            for product in products:
+                product.pop("_sbert_ranked", None)
+            response["products"] = products
+        response["collection"]["ml"] = {key: value for key, value in usage.items() if not key.startswith("_")}
+        if products:
+            budget = state_checks(state)[0] if state else parse_price_condition(query)[0]
+            response["recommendation"] = explain_pick(query, products, budget)
+        return response
+    finally:
+        _ml_usage.reset(token)
+
+
 def search_response(query, state=None, previous=None):
+    return _with_search_ml(query, lambda: _search_response(query, state, previous), state)
+
+
+def _search_response(query, state=None, previous=None):
     """Collect fresh retailer candidates, save them, then apply existing ranking."""
     if state is not None:
         check_conflicts(state)
@@ -1129,6 +1223,8 @@ def search_response(query, state=None, previous=None):
         *fields.get("brand", []), state["product"], *fields.get("details", []),
         *fields.get("model", []), *fields.get("RAM", []), *fields.get("storage", []),
         *fields.get("screen size", []), *fields.get("refresh rate", []),
+        *fields.get('piece count', []), *fields.get('capacity', []),
+        *fields.get('pack size', []), *fields.get('material', []),
         *(condition_value(value) for value in fields.get("condition", [])),
     ]))
     _, discovery_query = parse_cheap_preference(discovery_input)
@@ -1202,7 +1298,7 @@ def search_response(query, state=None, previous=None):
         if collection["verified_matches"]:
             collection["catalog_matches"] -= collection["verified_matches"]
             collection["result_source"] = "verified"
-    products = correct_legacy_categories(products)
+    products = price_freshness(correct_legacy_categories(products), fresh, reused)
     for product in products:
         product["condition"] = listing_condition(product)
     intent = parse_requirements(query)
@@ -1252,6 +1348,10 @@ def search_response(query, state=None, previous=None):
 
 
 def retailer_products_response(query, source, discover):
+    return _with_search_ml(query, lambda: _retailer_products_response(query, source, discover))
+
+
+def _retailer_products_response(query, source, discover):
     """Search bounded live results and all stored matches from this retailer."""
     live_error = None
     try:
@@ -1279,7 +1379,7 @@ def retailer_products_response(query, source, discover):
         collection["message"] = "Live retailer discovery was unavailable. Showing matching stored listings."
     if catalog_error:
         collection["message"] = "The stored catalog could not be loaded. Only verified live listings were searched."
-    products = correct_legacy_categories(products)
+    products = price_freshness(correct_legacy_categories(products), fresh)
     live_urls = {row["product_url"] for row in fresh}
     discounts = verified_discounts(row for row in products if row["product_url"] in live_urls)
     return {"products": products, "collection": collection, "discounts": discounts}
@@ -1356,6 +1456,8 @@ class SearchHandler(BaseHTTPRequestHandler):
                     self.send_json(400, {"error": str(error)})
                     return
                 self.send_json(200, search_response(search_text(state), state))
+        except MLUnavailableError as error:
+            self.send_json(503, {"error": str(error)})
         except ConfigurationError as error:
             self.send_json(503, {"error": str(error)})
         except requests.ConnectionError as error:
@@ -1387,6 +1489,13 @@ class SearchHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         target = urlsplit(self.path)
+        if target.path == "/api/health":
+            # Liveness only: no retailer calls, database queries or credentials.
+            self.send_json(200, {"status": "ok"})
+            return
+        if not target.path.startswith("/api/"):
+            serve_frontend(self, target.path)
+            return
         if target.path != "/api/deals":
             self.send_json(404, {"error": "Not found."})
             return
@@ -1424,10 +1533,28 @@ class SearchHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if os.getenv("SHOPPIE_REQUIRE_SBERT") == "1":
+        try:
+            if os.getenv("SHOPPIE_ENABLE_SBERT") != "1":
+                raise ValueError("MiniLM disabled")
+            embed_query("MiniLM startup verification")
+        except Exception:
+            raise SystemExit("Required MiniLM model failed startup verification. Check cached weights and dependencies.") from None
     try:
         load_database_config()
     except ConfigurationError as error:
         raise SystemExit(str(error)) from None
-    print(f"Shoppie local search API listening at http://{HOST}:{PORT}")
-    print(f"Using Ollama model: {MODEL}")
-    ThreadingHTTPServer((HOST, PORT), SearchHandler).serve_forever()
+    if os.getenv("SHOPPIE_STATIC_DIR") and not os.path.isfile(os.path.join(os.environ["SHOPPIE_STATIC_DIR"], "index.html")):
+        raise SystemExit("Built frontend missing. Build the image/frontend before starting the demo.")
+    try:
+        server = ThreadingHTTPServer((HOST, PORT), SearchHandler)
+    except OSError as error:
+        raise SystemExit(f"Cannot bind Shoppie to {HOST}:{PORT}: {error.strerror}. Stop the existing server or select another port.") from None
+    with server:
+        print(f"Shoppie listening at http://{HOST}:{PORT}")
+        print("SBERT ranking: " + ("enabled (cached model)" if os.getenv("SHOPPIE_ENABLE_SBERT") == "1" else "disabled"))
+        print(f"Optional Ollama: {MODEL}" if os.getenv("SHOPPIE_ENABLE_OLLAMA", "1") != "0" else "Optional Ollama: disabled")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nShoppie stopped.")
