@@ -75,7 +75,7 @@ def check_page(html):
         raise ValueError("Retailer returned a bot check or access-denied page. Stop here.")
 
 
-def fetch_page(url):
+def fetch_page(url, timeout=25, warmup=True):
     """Fetch product page securely, handling retailer-specific network quirks & redirects."""
     from curl_cffi import requests as cffi_requests
 
@@ -91,10 +91,11 @@ def fetch_page(url):
                 "Accept-Language": "en-US,en;q=0.9",
                 "Accept-Encoding": "gzip, deflate, br",
             }
-            session.get("https://www.bestbuy.com", headers=headers, impersonate="safari_ios", timeout=15)
+            if warmup:
+                session.get("https://www.bestbuy.com", headers=headers, impersonate="safari_ios", timeout=min(15, timeout))
 
             response = session.get(
-                original_url, timeout=30, allow_redirects=True,
+                original_url, timeout=timeout, allow_redirects=True,
                 headers=headers, impersonate="safari_ios"
             )
         else:
@@ -103,17 +104,19 @@ def fetch_page(url):
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
             }
-            if retailer == "amazon":
+            if warmup and retailer == "amazon":
                 session.get("https://www.amazon.com", impersonate="chrome", headers=headers, timeout=15)
-            elif retailer == "walmart":
+            elif warmup and retailer == "walmart":
                 session.get("https://www.walmart.com", impersonate="chrome", headers=headers, timeout=15)
 
             response = session.get(
-                original_url, timeout=25, allow_redirects=True,
+                original_url, timeout=timeout, allow_redirects=True,
                 headers=headers, impersonate="chrome"
             )
     except Exception as e:
         raise ValueError(f"Page request failed or timed out: {e}") from None
+    finally:
+        session.close()
 
     if response.status_code != 200:
         raise ValueError(f"Retailer returned HTTP {response.status_code}; no record collected.")
@@ -408,7 +411,36 @@ def target_diagnostics(soup, html, record):
     ])
 
 
-def extract_product(html, final_url, category="laptops"):
+def description_text(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return BeautifulSoup(value, "html.parser").get_text(" ", strip=True) or None
+
+
+def labeled_description(container):
+    node = container.select_one('[itemprop="description"], [data-testid="product-description"], [data-automation-id="product-description"]')
+    return description_text(node.get("content") or node.get_text(" ", strip=True)) if node else None
+
+
+def structured_description(product, description):
+    properties = product.get("additionalProperty", [])
+    if isinstance(properties, dict):
+        properties = [properties]
+    lines = []
+    if isinstance(properties, list):
+        for entry in properties:
+            if not isinstance(entry, dict) or not schema_type(entry, "PropertyValue"):
+                continue
+            name = description_text(entry.get("name"))
+            value = entry.get("value")
+            detail = str(value) if type(value) in (int, float) else description_text(value)
+            unit = description_text(entry.get("unitText"))
+            if name and detail:
+                lines.append(f"{name}: {detail}{' ' + unit if unit else ''}")
+    return "\n".join(dict.fromkeys(filter(None, [description, *lines]))) or None
+
+
+def extract_product(html, final_url, category="other"):
     check_page(html)
     retailer, product_id = identify_product(final_url)
     soup = BeautifulSoup(html, "html.parser")
@@ -433,12 +465,20 @@ def extract_product(html, final_url, category="laptops"):
     record["image_url"] = product_image_url(soup, product, final_url)
     if product:
         record["title"] = product.get("name")
+        if isinstance(product.get("category"), str) and product["category"].strip():
+            try:
+                record["category"] = normalize_category(product["category"])
+            except ValueError:
+                pass
         offers = product.get("offers")
         if isinstance(offers, list) and len(offers) == 1:
             offers = offers[0]
         if isinstance(offers, dict) and schema_type(offers, "Offer"):
             record["price"] = offers.get("price")
             record["currency"] = offers.get("priceCurrency")
+            condition = offers.get("itemCondition")
+            if isinstance(condition, str):
+                record["condition"] = condition
 
     # 2. Retailer-specific Title Fallbacks
     if not record["title"]:
@@ -463,30 +503,21 @@ def extract_product(html, final_url, category="laptops"):
                 if len(clean_title) > 8:
                     record["title"] = clean_title.strip()
 
-    if product and product.get("description"):
-        record["description"] = product.get("description").strip()
-
-    if not record["description"]:
-        meta_desc = (
-            soup.select_one('meta[name="description"]') or
-            soup.select_one('meta[property="og:description"]') or
-            soup.select_one('meta[name="twitter:description"]')
-        )
-        if meta_desc and meta_desc.get("content"):
-            record["description"] = meta_desc.get("content").strip()
+    description = description_text((product or {}).get("description"))
+    if not description:
+        description = labeled_description(soup)
+    if not description:
+        for node in soup.select('meta[name="description"], meta[property="og:description"], meta[name="twitter:description"]'):
+            description = description_text(node.get("content"))
+            if description:
+                break
+    record["description"] = structured_description(product or {}, description)
 
     # Clean up invalid/condition titles
     if retailer == "bestbuy" and record["title"]:
         cleaned = record["title"].strip()
         if cleaned in {"Fair", "Good", "Excellent", "Open Box", "New"} or len(cleaned) < 10:
             record["title"] = None
-
-    if product and product.get("description"):
-        record["description"] = product.get("description").strip()
-    if not record["description"]:
-        meta_desc = soup.select_one('meta[name="description"]') or soup.select_one('meta[property="og:description"]')
-        if meta_desc and meta_desc.get("content"):
-            record["description"] = meta_desc.get("content").strip()
 
     # 4. Best Buy embedded state fallback (strict SKU matching)
     if retailer == "bestbuy":
@@ -542,11 +573,14 @@ def extract_product(html, final_url, category="laptops"):
     return record
 
 
-def upload_to_supabase(record):
+def upload_to_supabase(record, database=None, timeout=25):
     """Upsert the scraped tech product to public.products using the backend secret key."""
-    load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=False)
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SECRET_KEY")
+    if database is None:
+        load_dotenv(dotenv_path=Path(__file__).resolve().parent / ".env", override=False)
+        supabase_url = os.environ.get("SUPABASE_URL")
+        supabase_key = os.environ.get("SUPABASE_SECRET_KEY")
+    else:
+        supabase_url, supabase_key = database.url, database.secret_key
 
     if not supabase_url or not supabase_key:
         raise ValueError("Missing SUPABASE_URL or SUPABASE_SECRET_KEY in scraper/.env.")
@@ -556,8 +590,6 @@ def upload_to_supabase(record):
     parts = urlsplit(record["product_url"])
     payload = {
         "title": record["title"],
-        "description": record.get("description"),
-        "image_url": record.get("image_url"),
         "price": record["price"],
         "currency": record["currency"],
         "product_url": record["product_url"],
@@ -565,17 +597,23 @@ def upload_to_supabase(record):
         "category": normalize_category(record["category"]),
         "scraped_at": record["scraped_at"],
     }
+    # The single-row PostgREST upsert updates only the explicit columns. A new
+    # observation without enrichment must not clear the exact URL's metadata.
+    if isinstance(record.get("description"), str) and record["description"].strip():
+        payload["description"] = record["description"]
+    if record.get("image_url"):
+        payload["image_url"] = record["image_url"]
     try:
         response = requests.post(
             f"{supabase_url.rstrip('/')}/rest/v1/products",
-            params={"on_conflict": "product_url"},
+            params={"on_conflict": "product_url", "columns": ",".join(payload)},
             headers={
                 "apikey": supabase_key,
                 "Accept": "application/json",
                 "Prefer": "resolution=merge-duplicates,return=minimal",
             },
             json=payload,
-            timeout=25,
+            timeout=timeout,
             allow_redirects=False,
         )
     except requests.RequestException:

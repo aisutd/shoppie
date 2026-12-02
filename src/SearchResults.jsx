@@ -1,133 +1,202 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import Icon from './Icon.jsx'
+import ProductCard from './ProductCard.jsx'
+import ProductDetails from './ProductDetails.jsx'
+import Tabs from './Tabs.jsx'
+import { shoppingRequest } from './shoppingApi.js'
 
-const categoryIcons = {
-  audio: '🎧',
-  computer: '💻',
-  laptop: '💻',
-  phone: '📱',
-  tablet: '📱',
-  camera: '📷',
-  gaming: '🎮',
-  tv: '📺',
-  smart: '🏠',
-}
+const resultsPerBatch = 12
 
-function getIcon(category = '') {
-  const normalized = category.toLowerCase()
-  const match = Object.entries(categoryIcons).find(([keyword]) => normalized.includes(keyword))
-  return match?.[1] || '🛍️'
-}
-
-function ProductArtwork({ product, className, showSource = false }) {
-  const [imageFailed, setImageFailed] = useState(false)
-  const hasImage = product.image_url && !imageFailed
-
-  return (
-    <div className={`relative grid place-items-center overflow-hidden bg-gradient-to-br from-blue-400/25 to-indigo-300/5 ${className}`}>
-      {hasImage ? (
-        <img
-          src={product.image_url}
-          alt={product.title}
-          loading="lazy"
-          decoding="async"
-          onError={() => setImageFailed(true)}
-          className="h-full w-full object-contain p-3"
-        />
-      ) : (
-        <span className="text-7xl drop-shadow-lg" aria-hidden="true">{getIcon(product.category)}</span>
-      )}
-      {showSource && <span className="absolute left-4 top-4 rounded-full border border-white/10 bg-[#071326]/70 px-3 py-1 text-xs font-semibold text-blue-100 backdrop-blur">{product.source || 'Catalog'}</span>}
-    </div>
-  )
-}
-
-function formatPrice(price, currency = 'USD') {
-  const amount = Number(price)
-  if (!Number.isFinite(amount)) return `${price} ${currency}`
-  return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(amount)
-}
-
-function SearchResults({ search, onBack }) {
+function SearchResults({ search, onNewSearch, onRefined, isActive = true, primaryPending = false }) {
   const products = search?.products || []
+  const recommendation = search?.recommendation
+  const recommendedProduct = recommendation
+    ? products.find(product => product.product_url === recommendation.product_url)
+    : undefined
+  const retailerGroups = [
+    { source: 'bestbuy.com', name: 'Best Buy' },
+    { source: 'walmart.com', name: 'Walmart' },
+  ].map((retailer) => ({
+    ...retailer,
+    products: products.filter((product) => product.source === retailer.source),
+  }))
+  const otherProducts = products.filter(
+    (product) => !retailerGroups.some((retailer) => retailer.source === product.source),
+  )
+  if (otherProducts.length) {
+    retailerGroups.push({ source: 'other', name: 'Other retailers', products: otherProducts })
+  }
+  const collection = search?.collection
+  const [selectedGroup, setSelectedGroup] = useState('all')
+  const [visibleCount, setVisibleCount] = useState(resultsPerBatch)
+  const groups = [{ source: 'all', name: 'All retailers', products }, ...retailerGroups.filter(group => group.products.length)]
+  const activeGroup = groups.find(group => group.source === selectedGroup) || groups[0]
   const [selectedProduct, setSelectedProduct] = useState(null)
+  const [followUp, setFollowUp] = useState('')
+  const [isRefining, setIsRefining] = useState(false)
+  const [refineError, setRefineError] = useState('')
+  const request = useRef(null)
+  const busy = isRefining || primaryPending
+  const productName = search?.searchState?.product || search?.searchState?.requirements?.brand?.join(' ') ||
+    search?.query?.split(';')[0]?.trim() || 'Products'
+  const featured = activeGroup.products.includes(recommendedProduct) ? recommendedProduct : null
+  const visibleProducts = activeGroup.products.filter(product => product !== featured)
+    .slice(0, visibleCount - Number(Boolean(featured)))
+  const shownCount = visibleProducts.length + Number(Boolean(featured))
+  const resultSource = collection?.result_source === 'hybrid' ? 'Live + stored results'
+    : collection?.result_source === 'live' ? 'Live retailer results'
+      : collection?.result_source === 'verified'
+        ? (collection.catalog_matches ? 'Recently verified + stored listings' : 'Recently verified listings')
+        : 'Stored catalog'
+  const liveIncomplete = ['busy', 'partial', 'failed', 'unavailable'].includes(collection?.status)
+  const requirements = Object.entries(search?.searchState?.requirements || {})
+  const remainingQueryLength = search?.searchState ? 300 : Math.max(0, 300 - (search?.query?.trim().length || 0) - 2)
 
   useEffect(() => {
-    if (!selectedProduct) return undefined
-    const closeOnEscape = (event) => {
-      if (event.key === 'Escape') setSelectedProduct(null)
+    if (!isActive || primaryPending) setSelectedProduct(null)
+    if (primaryPending) request.current?.abort()
+  }, [isActive, primaryPending])
+  useEffect(() => () => request.current?.abort(), [])
+
+  function selectGroup(group) {
+    setSelectedGroup(group)
+    setVisibleCount(resultsPerBatch)
+  }
+
+  async function applyRefinement(detail) {
+    if (!detail || request.current || primaryPending) return
+
+    const refinedQuery = `${search.query.trim()}; ${detail}`
+    const controller = new AbortController()
+    request.current = controller
+    setIsRefining(true)
+    setRefineError('')
+    try {
+      const data = await shoppingRequest('/api/search', {
+        body: search.searchState
+          ? { search_state: search.searchState, refinement: detail }
+          : { query: refinedQuery, refinement: detail, previous_query: search.query },
+        signal: controller.signal,
+        message: 'Could not update this search. Please try again.',
+      })
+      if (controller.signal.aborted) return
+      onRefined({
+        ...search,
+        query: data.query || refinedQuery,
+        searchState: data.search_state || null,
+        products: data.products || [],
+        collection: data.collection || null,
+        recommendation: data.recommendation ?? null,
+      })
+      setFollowUp('')
+      setVisibleCount(resultsPerBatch)
+      setSelectedProduct(null)
+      setSelectedGroup('all')
+    } catch (error) {
+      if (!controller.signal.aborted) setRefineError(error.message)
+    } finally {
+      request.current = null
+      setIsRefining(false)
     }
-    window.addEventListener('keydown', closeOnEscape)
-    return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [selectedProduct])
+  }
+
+  function handleRefine(event) {
+    event.preventDefault()
+    return applyRefinement(followUp.trim())
+  }
 
   return (
-    <section id="search-results" className="relative z-10 min-h-[75vh] scroll-mt-20 px-6 pb-24 pt-20 text-white sm:px-10" aria-labelledby="search-results-heading">
-      <div className="mx-auto max-w-7xl">
-        <button type="button" onClick={onBack} className="mb-8 rounded-xl border border-blue-100/15 px-4 py-2 text-sm font-semibold text-blue-100 transition hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300">
-          ← Back to Shoppie
-        </button>
-        <div className="mb-10 border-b border-blue-100/10 pb-5">
-          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-blue-200/70">Product search</p>
-          <h2 id="search-results-heading" className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">Results for “{search?.query}”</h2>
-          <p className="mt-3 text-blue-100/65" aria-live="polite">{products.length} {products.length === 1 ? 'product' : 'products'} found in your catalog</p>
+    <section className="page-wrap page-enter listings-page" aria-labelledby="search-results-heading">
+      <div className="listings-heading">
+        <div>
+          <h2 id="search-results-heading" tabIndex={-1}>{productName}</h2>
+          <p className="page-description" aria-live="polite">
+            {products.length} {products.length === 1 ? 'product' : 'products'} matched
+            {collection && products.length > 0 && ` · ${resultSource}`}
+          </p>
         </div>
-
-        {products.length === 0 ? (
-          <div className="rounded-2xl border border-blue-100/10 bg-[#0b1d35]/70 px-6 py-14 text-center">
-            <p className="text-xl font-semibold">No matching products yet</p>
-            <p className="mt-2 text-blue-100/60">Try another search, or add more products to your Supabase catalog.</p>
+        <div className="refinement">
+          <div className="refinement-heading">
+            <label htmlFor="follow-up-search">Refine search</label>
+            <button className="text-link" type="button" onClick={onNewSearch}>New search <Icon name="arrow" /></button>
           </div>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {products.map((product, index) => (
-              <article key={product.id || product.product_url} className={`anim-scale-in d-${(index % 3) + 1} group flex min-h-[25rem] flex-col overflow-hidden rounded-2xl border border-blue-100/10 bg-[#0b1d35]/70 text-left shadow-lg shadow-black/10 transition duration-300 hover:-translate-y-1 hover:border-blue-200/30 hover:bg-[#102746] hover:shadow-xl hover:shadow-black/20`}>
-                <button type="button" onClick={() => setSelectedProduct(product)} aria-label={`View details for ${product.title}`} className="flex flex-1 flex-col text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-300">
-                  <ProductArtwork product={product} className="h-48 w-full transition duration-300 group-hover:scale-[1.02]" showSource />
-                  <div className="flex flex-1 flex-col p-5">
-                    <p className="text-xs font-medium uppercase tracking-wider text-blue-200/55">{(product.category || 'Product').replaceAll('-', ' ')}</p>
-                    <h3 className="mt-2 text-lg font-semibold">{product.title}</h3>
-                    {product.description && <p className="mt-2 line-clamp-3 text-sm leading-6 text-blue-100/60">{product.description}</p>}
-                    <p className="mt-3 text-xs leading-5 text-blue-200/70"><span className="font-semibold text-blue-100">Why this match:</span> {product.match_reason}</p>
-                    <div className="mt-auto flex items-baseline gap-2 pt-4">
-                      <span className="anim-count-up text-2xl font-semibold">{formatPrice(product.price, product.currency)}</span>
-                    </div>
-                  </div>
-                </button>
-                <div className="px-5 pb-5">
-                  <a href={product.product_url} target="_blank" rel="noreferrer" className="block w-full rounded-xl border border-blue-200/15 bg-blue-400/10 px-4 py-2.5 text-center text-sm font-semibold text-blue-100 transition hover:bg-blue-400/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300">
-                    View at {product.source || 'retailer'} ↗
-                  </a>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
+          <form className="search-form" role="search" aria-label="Refine results" onSubmit={handleRefine} aria-busy={busy}>
+            <Icon name="search" />
+            <input id="follow-up-search" name="followUp" type="text" value={followUp}
+              onChange={event => { setFollowUp(event.target.value); setRefineError('') }} maxLength={remainingQueryLength}
+              required readOnly={busy} disabled={remainingQueryLength === 0}
+              aria-describedby={refineError ? 'refinement-error' : undefined} placeholder="e.g. under $200" />
+            <button type="submit" className="action-button" disabled={busy || remainingQueryLength === 0 || !followUp.trim()}>
+              {isRefining ? 'Updating…' : 'Apply'}
+            </button>
+          </form>
+          {remainingQueryLength === 0 && <p className="field-feedback">Start a new search to enter more details.</p>}
+          {isRefining && <p className="field-feedback" role="status">Updating results. Your previous matches are shown below.</p>}
+          {refineError && <p id="refinement-error" className="field-feedback error-text" role="alert">{refineError}</p>}
+        </div>
       </div>
-
-      {selectedProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#030b16]/75 p-5 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedProduct(null) }}>
-          <div className="w-full max-w-md rounded-3xl border border-blue-100/15 bg-[#102746] p-7 shadow-2xl shadow-black/40" role="dialog" aria-modal="true" aria-labelledby="search-product-dialog-title">
-            <ProductArtwork key={selectedProduct.id || selectedProduct.product_url} product={selectedProduct} className="mb-6 h-40 rounded-2xl" />
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-200/60">{(selectedProduct.category || 'Product').replaceAll('-', ' ')} · {selectedProduct.source || 'Catalog'}</p>
-            <h3 id="search-product-dialog-title" className="mt-2 text-2xl font-semibold">{selectedProduct.title}</h3>
-            <p className="mt-3 leading-7 text-blue-100/70">{selectedProduct.description || 'No additional description is available for this product.'}</p>
-            <div className="mt-4 rounded-xl border border-blue-100/10 bg-[#071326]/40 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wider text-blue-200/60">Why this result</p>
-              <p className="mt-2 text-sm leading-6 text-blue-100/75">{selectedProduct.match_reason}</p>
-            </div>
-            <div className="mt-6 flex items-center justify-between gap-3 border-t border-blue-100/10 pt-5">
-              <span className="text-2xl font-semibold">{formatPrice(selectedProduct.price, selectedProduct.currency)}</span>
-              <button type="button" onClick={() => setSelectedProduct(null)} className="rounded-xl border border-blue-100/15 px-4 py-2 text-sm font-semibold text-blue-100 transition hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300">Close</button>
-            </div>
-            <a href={selectedProduct.product_url} target="_blank" rel="noreferrer" className="mt-4 block w-full rounded-xl bg-blue-500 px-4 py-3 text-center text-sm font-semibold text-white transition hover:bg-blue-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300">
-              View at {selectedProduct.source || 'retailer'} ↗
-            </a>
-          </div>
-        </div>
+      {requirements.length > 0 && (
+        <ul className="active-requirements" aria-label="Active search requirements">
+          {requirements.map(([field, values]) => (
+            <li key={field}>
+              <button type="button" className="requirement-chip" disabled={busy}
+                aria-label={"Remove " + field} onClick={() => applyRefinement("remove " + field)}>
+                <span>{values.join(' · ')}</span> <Icon name="close" />
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
+      {featured && (
+        <section className="search-recommendation" aria-labelledby="search-recommendation-heading">
+          <div>
+            <h3 id="search-recommendation-heading">Recommended product</h3>
+            <p>{recommendation.reason}</p>
+          </div>
+          <ProductCard product={featured} onPreview={setSelectedProduct} />
+        </section>
+      )}
+      {products.length > 0 && products.every(product => ['used', 'open box', 'refurbished', 'restored'].includes(product.condition)) &&
+        <p className="field-feedback">Only secondhand, refurbished, restored, or open-box listings matched.</p>}
+      {(collection?.errors?.length > 0 || liveIncomplete) && (
+        <details className="collection-status">
+          <summary>{liveIncomplete ? 'Some live results may be unavailable' : 'Search details'}</summary>
+          {collection.message && <p>{collection.message}</p>}
+          <ul>{collection.errors?.map((message, index) => <li key={index}>{message}</li>)}</ul>
+        </details>
+      )}
+      {groups.length > 1 && <Tabs id="retailers" label="Filter results by retailer" selected={activeGroup.source}
+        onSelect={selectGroup} items={groups.map(group => ({
+          id: group.source, label: group.name, count: group.products.length,
+        }))} />}
+      {groups.map(group => (
+        <div key={group.source} id={`retailers-panel-${group.source}`} role={groups.length > 1 ? 'tabpanel' : undefined}
+          aria-labelledby={groups.length > 1 ? `retailers-tab-${group.source}` : undefined} hidden={group !== activeGroup}>
+          {group === activeGroup && (group.products.length ? (
+            <>
+              <div className="listing-grid">
+                {visibleProducts.map(product => <ProductCard key={product.id || product.product_url}
+                  product={product} retailer={group.source === 'all' ? undefined : group.name} onPreview={setSelectedProduct} />)}
+              </div>
+              {group.products.length > resultsPerBatch && (
+                <div className="result-batching">
+                  <p role="status">Showing {shownCount} of {group.products.length} matches</p>
+                  <button type="button" className="secondary-button" disabled={shownCount === group.products.length}
+                    onClick={() => setVisibleCount(count => count + resultsPerBatch)}>Load more</button>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="state-box">
+              <h2>{group.source === 'all' ? 'No matching products' : `No matching ${group.name} listings`}</h2>
+              <p>{requirements.length ? 'Try removing a requirement or widening your price range.' : 'Try a more specific product name or model number.'}</p>
+            </div>
+          ))}
+        </div>
+      ))}
+      <ProductDetails product={isActive ? selectedProduct : null} onClose={() => setSelectedProduct(null)} />
     </section>
   )
 }
 
 export default SearchResults
-

@@ -1,138 +1,343 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import Icon from './Icon.jsx'
+import CollectionPicker from './CollectionPicker.jsx'
+import ProductCard from './ProductCard.jsx'
+import ProductDetails from './ProductDetails.jsx'
+import { shoppingRequest } from './shoppingApi.js'
 
 const collections = [
-  {
-    id: 'all-time-lows',
-    title: 'All-time low prices',
-    description: 'Prices worth a second look.',
-    products: [
-      { id: 'headphones', name: 'QuietSound Pro Headphones', category: 'Audio', price: '$179', oldPrice: '$249', note: 'Lowest price tracked', icon: '🎧', tone: 'from-blue-400/25 to-indigo-300/5', detail: 'Wireless over-ear headphones with active noise cancellation and up to 30 hours of battery life.' },
-      { id: 'monitor', name: 'ViewWide 27” Monitor', category: 'Computer displays', price: '$229', oldPrice: '$299', note: 'New price low', icon: '🖥️', tone: 'from-cyan-300/20 to-blue-400/5', detail: 'A 27-inch QHD display placeholder with an adjustable stand and slim bezels.' },
-      { id: 'earbuds', name: 'Pulse Mini Earbuds', category: 'Audio', price: '$49', oldPrice: '$79', note: 'Lowest price tracked', icon: '🎵', tone: 'from-sky-300/20 to-blue-400/5', detail: 'Compact wireless earbuds placeholder with a pocket charging case and clear everyday sound.' },
-      { id: 'ssd', name: 'SwiftStore 2TB SSD', category: 'Storage', price: '$109', oldPrice: '$159', note: 'New price low', icon: '💾', tone: 'from-indigo-300/20 to-blue-400/5', detail: 'A portable 2TB solid-state drive placeholder for fast backups and extra storage.' },
-      { id: 'webcam', name: 'ClearView HD Webcam', category: 'Computer accessories', price: '$39', oldPrice: '$69', note: 'Lowest price tracked', icon: '📷', tone: 'from-blue-300/20 to-cyan-400/5', detail: 'A plug-and-play HD webcam placeholder for video calls and streaming.' },
-      { id: 'router', name: 'MeshWave Wi-Fi Router', category: 'Networking', price: '$129', oldPrice: '$189', note: 'New price low', icon: '📡', tone: 'from-cyan-300/20 to-indigo-400/5', detail: 'A mesh-ready Wi-Fi router placeholder for reliable coverage around the home.' },
-    ],
-  },
-  {
-    id: 'deep-discounts',
-    title: 'Deep discounts',
-    description: 'Big drops on popular tech.',
-    products: [
-      { id: 'keyboard', name: 'KeyCraft Wireless Keyboard', category: 'Accessories', price: '$69', oldPrice: '$119', note: 'Save 42%', icon: '⌨️', tone: 'from-violet-300/20 to-blue-400/5', detail: 'A compact wireless mechanical keyboard placeholder with backlit keys and multi-device pairing.' },
-      { id: 'speaker', name: 'RoomBeat Smart Speaker', category: 'Smart home', price: '$59', oldPrice: '$99', note: 'Save 40%', icon: '🔊', tone: 'from-sky-300/20 to-indigo-400/5', detail: 'A small smart speaker placeholder for music, timers, and voice assistant features.' },
-      { id: 'mouse', name: 'Glide Pro Wireless Mouse', category: 'Accessories', price: '$34', oldPrice: '$59', note: 'Save 42%', icon: '🖱️', tone: 'from-blue-300/20 to-violet-400/5', detail: 'An ergonomic wireless mouse placeholder with adjustable sensitivity and quiet clicks.' },
-      { id: 'charger', name: 'QuickCharge 3-in-1 Stand', category: 'Chargers', price: '$39', oldPrice: '$65', note: 'Save 40%', icon: '🔋', tone: 'from-indigo-300/20 to-sky-400/5', detail: 'A foldable charging stand placeholder for a phone, earbuds, and smartwatch.' },
-      { id: 'camera', name: 'SnapGo Action Camera', category: 'Cameras', price: '$149', oldPrice: '$229', note: 'Save 35%', icon: '🎥', tone: 'from-cyan-300/20 to-blue-400/5', detail: 'A compact action camera placeholder with image stabilization and a waterproof case.' },
-      { id: 'dock', name: 'PortHub USB-C Dock', category: 'Computer accessories', price: '$79', oldPrice: '$129', note: 'Save 39%', icon: '🔌', tone: 'from-violet-300/20 to-cyan-400/5', detail: 'A USB-C hub placeholder with multiple display, USB, and card-reader ports.' },
-    ],
-  },
-  {
-    id: 'new-releases',
-    title: 'New releases',
-    description: 'Fresh picks to keep on your radar.',
-    products: [
-      { id: 'phone', name: 'Nova X Smartphone', category: 'Phones', price: '$799', oldPrice: null, note: 'Just released', icon: '📱', tone: 'from-blue-300/25 to-sky-400/5', detail: 'A new phone placeholder with a bright edge-to-edge display and an all-day battery.' },
-      { id: 'tablet', name: 'NoteTab Air', category: 'Tablets', price: '$499', oldPrice: null, note: 'Just released', icon: '📲', tone: 'from-indigo-300/20 to-cyan-300/5', detail: 'A lightweight tablet placeholder for reading, streaming, and everyday notes.' },
-      { id: 'watch', name: 'TrackOne Smartwatch', category: 'Wearables', price: '$249', oldPrice: null, note: 'Just released', icon: '⌚', tone: 'from-cyan-300/20 to-blue-400/5', detail: 'A new smartwatch placeholder with activity tracking and a bright always-on display.' },
-      { id: 'laptop', name: 'AirNote 14 Laptop', category: 'Computers', price: '$1,099', oldPrice: null, note: 'Just released', icon: '💻', tone: 'from-blue-300/20 to-indigo-400/5', detail: 'A slim laptop placeholder designed for everyday work, study, and streaming.' },
-      { id: 'console', name: 'PlayBox Handheld', category: 'Gaming', price: '$399', oldPrice: null, note: 'Just released', icon: '🎮', tone: 'from-violet-300/20 to-blue-400/5', detail: 'A portable gaming system placeholder with a vivid screen and detachable controls.' },
-      { id: 'buds', name: 'StudioBuds Max', category: 'Audio', price: '$199', oldPrice: null, note: 'Just released', icon: '🎧', tone: 'from-sky-300/20 to-indigo-400/5', detail: 'New wireless earbuds placeholder featuring adaptive audio and a compact charging case.' },
-    ],
-  },
+  { id: 'bestbuy-picks', label: 'Best Buy Picks', icon: 'tag', retailer: 'Best Buy', endpoint: '/api/bestbuy-search' },
+  { id: 'walmart-picks', label: 'Walmart Picks', icon: 'spark', retailer: 'Walmart', endpoint: '/api/walmart-search' },
+  { id: 'all-time-lows', label: 'Budget Finds', icon: 'trend',
+    description: 'Lower-priced listings within several catalog categories.' },
+  { id: 'new-releases', label: 'Recently Observed', icon: 'clock',
+    description: 'Recent retailer observations across product categories.' },
 ]
+const EMPTY_PRODUCTS = []
+const allCollections = 'all'
+const discountCollection = {
+  id: 'deep-discounts', label: 'Verified Discounts', icon: 'tag',
+  description: 'Listings with a current price below the retailer’s listed regular price.',
+}
 
-function DealsSection() {
-  const [selectedProduct, setSelectedProduct] = useState(null)
-  const carouselRefs = useRef({})
+function sortProducts(products, sort) {
+  if (sort === 'default') return products
+  return [...products].sort((left, right) => {
+    const a = Number(left.price), b = Number(right.price)
+    const aPriced = Number.isFinite(a) && a > 0, bPriced = Number.isFinite(b) && b > 0
+    if (!aPriced || !bPriced) return Number(bPriced) - Number(aPriced)
+    return sort === 'price-up' ? a - b : b - a
+  })
+}
 
-  const scrollProducts = (collectionId, direction) => {
-    const carousel = carouselRefs.current[collectionId]
-    if (!carousel) return
+function ProductRail({ products, title, onPreview, showObserved = false, retailer }) {
+  const rail = useRef(null)
+  const [edges, setEdges] = useState({ previous: false, next: false })
 
-    carousel.scrollBy({
-      left: direction * carousel.clientWidth,
-      behavior: 'smooth',
-    })
+  function measure() {
+    const element = rail.current
+    if (!element) return
+    const previous = element.scrollLeft > 2
+    const next = element.scrollLeft + element.clientWidth < element.scrollWidth - 2
+    setEdges(current => current.previous === previous && current.next === next ? current : { previous, next })
+  }
+
+  useEffect(() => {
+    const element = rail.current
+    if (!element) return
+    element.scrollLeft = 0
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [products])
+
+  function scroll(direction) {
+    const motionReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    rail.current?.scrollBy({ left: direction * rail.current.clientWidth, behavior: motionReduced ? 'instant' : 'smooth' })
   }
 
   return (
-    <section id="deals" className="relative z-10 scroll-mt-20 px-6 pb-24 pt-12 text-white sm:px-10 sm:pb-32" aria-labelledby="discover-heading">
-      <div className="mx-auto max-w-7xl">
-        <div className="mb-14 text-center">
-          <p className="text-xs font-semibold uppercase tracking-[0.3em] text-blue-200/70">Curated for you</p>
-          <h2 id="discover-heading" className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">Discover great finds</h2>
-          <p className="mx-auto mt-3 max-w-xl text-blue-100/65">Catch record-low prices, standout discounts, and new tech worth watching.</p>
-        </div>
-
-        <div className="space-y-14">
-          {collections.map((collection) => (
-            <section key={collection.id} aria-labelledby={`collection-${collection.id}`}>
-              <div className="mb-5 flex flex-wrap items-end justify-between gap-4 border-b border-blue-100/10 pb-4">
-                <div>
-                  <h3 id={`collection-${collection.id}`} className="anim-fade-left text-xl font-semibold">{collection.title}</h3>
-                  <p className="mt-1 text-sm text-blue-100/55">{collection.description}</p>
-                </div>
-                <span className="text-xs font-medium uppercase tracking-wider text-blue-200/60">{collection.products.length} picks</span>
-              </div>
-
-              <div className="relative">
-                <button type="button" onClick={() => scrollProducts(collection.id, -1)} aria-label={`Show previous ${collection.title} products`} className="absolute -left-4 top-1/2 z-20 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-blue-100/20 bg-[#0b1d35]/95 text-xl text-blue-100 shadow-lg shadow-black/30 backdrop-blur transition hover:scale-105 hover:border-blue-200/50 hover:bg-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 sm:-left-5">←</button>
-                <button type="button" onClick={() => scrollProducts(collection.id, 1)} aria-label={`Show more ${collection.title} products`} className="absolute -right-4 top-1/2 z-20 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-blue-100/20 bg-[#0b1d35]/95 text-xl text-blue-100 shadow-lg shadow-black/30 backdrop-blur transition hover:scale-105 hover:border-blue-200/50 hover:bg-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300 sm:-right-5">→</button>
-                <div ref={(element) => { carouselRefs.current[collection.id] = element }} className="scrollbar-hide flex snap-x snap-mandatory gap-4 overflow-x-auto scroll-smooth pb-2">
-                  {collection.products.map((product, index) => (
-                    <article
-                      key={product.id}
-                      className={`anim-scale-in d-${(index % 3) + 1} group flex min-h-[25rem] basis-[85%] shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-blue-100/10 bg-[#0b1d35]/70 text-left shadow-lg shadow-black/10 transition duration-300 hover:-translate-y-1 hover:border-blue-200/30 hover:bg-[#102746] hover:shadow-xl hover:shadow-black/20 sm:basis-[calc((100%_-_1rem)/2)] lg:basis-[calc((100%_-_2rem)/3)]`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedProduct(product)}
-                        className="flex flex-1 flex-col text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-inset focus-visible:outline-blue-300"
-                        aria-label={`Preview ${product.name}`}
-                      >
-                        <div className={`relative grid h-48 w-full place-items-center overflow-hidden bg-gradient-to-br ${product.tone}`}>
-                          <span className="absolute left-4 top-4 rounded-full border border-white/10 bg-[#071326]/70 px-3 py-1 text-xs font-semibold text-blue-100 backdrop-blur">{product.note}</span>
-                          <span className="text-7xl drop-shadow-lg transition duration-300 group-hover:scale-110" aria-hidden="true">{product.icon}</span>
-                        </div>
-                        <div className="flex flex-1 flex-col p-5">
-                          <p className="text-xs font-medium uppercase tracking-wider text-blue-200/55">{product.category}</p>
-                          <h4 className="mt-2 text-lg font-semibold">{product.name}</h4>
-                          <div className="mt-auto flex items-baseline gap-2 pt-4">
-                            <span className="anim-count-up text-2xl font-semibold">{product.price}</span>
-                            {product.oldPrice && <span className="text-sm text-blue-100/40 line-through">{product.oldPrice}</span>}
-                          </div>
-                        </div>
-                      </button>
-                      <div className="px-5 pb-5">
-                        <button type="button" disabled title="A product listing link will be added here" className="w-full cursor-not-allowed rounded-xl border border-blue-200/15 bg-blue-400/10 px-4 py-2.5 text-sm font-semibold text-blue-100/60">
-                          Product link coming soon
-                        </button>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </div>
-            </section>
-          ))}
-        </div>
-      </div>
-
-      {selectedProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#030b16]/75 p-5 backdrop-blur-sm" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelectedProduct(null) }}>
-          <div className="w-full max-w-md rounded-3xl border border-blue-100/15 bg-[#102746] p-7 shadow-2xl shadow-black/40" role="dialog" aria-modal="true" aria-labelledby="product-dialog-title">
-            <div className="mb-6 grid h-40 place-items-center rounded-2xl bg-gradient-to-br from-blue-500/20 to-sky-300/5 text-7xl" aria-hidden="true">{selectedProduct.icon}</div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-blue-200/60">{selectedProduct.category} · {selectedProduct.note}</p>
-            <h3 id="product-dialog-title" className="mt-2 text-2xl font-semibold">{selectedProduct.name}</h3>
-            <p className="mt-3 leading-7 text-blue-100/70">{selectedProduct.detail}</p>
-            <div className="mt-6 flex items-center justify-between border-t border-blue-100/10 pt-5">
-              <div><span className="text-2xl font-semibold">{selectedProduct.price}</span>{selectedProduct.oldPrice && <span className="ml-2 text-sm text-blue-100/40 line-through">{selectedProduct.oldPrice}</span>}</div>
-              <button type="button" onClick={() => setSelectedProduct(null)} className="rounded-xl border border-blue-100/15 px-4 py-2 text-sm font-semibold text-blue-100 transition hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-300">Close</button>
-            </div>
-            <p className="mt-4 text-xs text-blue-100/40">Example product and price for layout preview.</p>
-          </div>
+    <div className="rail-frame">
+      {(edges.previous || edges.next) && (
+        <div className="rail-controls">
+          <button type="button" className="icon-button" disabled={!edges.previous} aria-label={`Show previous ${title} products`} onClick={() => scroll(-1)}>
+            <Icon name="left" />
+          </button>
+          <button type="button" className="icon-button" disabled={!edges.next} aria-label={`Show more ${title} products`} onClick={() => scroll(1)}>
+            <Icon name="right" />
+          </button>
         </div>
       )}
+      <div className="product-rail" ref={rail} onScroll={measure}>
+        {products.map((product) => (
+          <ProductCard key={product.id || product.product_url} product={product} layout="collection" retailer={retailer}
+            badge={showObserved && product.scraped_at ? new Date(product.scraped_at).toLocaleDateString() : undefined}
+            onPreview={onPreview} />
+        ))}
+      </div>
+    </div>
+  )
+}
+
+async function requestRetailerProducts(endpoint, query, signal) {
+  const data = await shoppingRequest(endpoint, {
+    body: { query }, signal, message: 'Could not load retailer results. Please try again.',
+  })
+  const discounts = new Map((data.discounts || []).map(product => [product.product_url, product]))
+  return {
+    products: (data.products || []).map(product => ({ ...product, ...discounts.get(product.product_url) })),
+    collection: data.collection,
+  }
+}
+
+function RetailerPicks({ retailer, endpoint, initialProducts, homepageLoading, onPreview, sort = 'default', categoryFiltered = false }) {
+  const retailerId = retailer.toLowerCase().replaceAll(' ', '-')
+  const [query, setQuery] = useState('')
+  const [searchProducts, setProducts] = useState(null)
+  const products = searchProducts ?? initialProducts
+  const [isLoading, setIsLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [searchStatus, setSearchStatus] = useState(null)
+  const [submittedQuery, setSubmittedQuery] = useState('')
+  const request = useRef(null)
+  const ordered = useMemo(() => sortProducts(products, sort), [products, sort])
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function search(searchQuery) {
+    if (!searchQuery || request.current) return
+
+    const controller = new AbortController()
+    request.current = controller
+    setIsLoading(true)
+    setError('')
+    setSubmittedQuery(searchQuery)
+    onPreview(null)
+    try {
+      const result = await requestRetailerProducts(endpoint, searchQuery, controller.signal)
+      if (controller.signal.aborted) return
+      setProducts(result.products)
+      setSearchStatus(result.collection || {})
+    } catch (loadError) {
+      if (!controller.signal.aborted) setError(loadError.message)
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted) setIsLoading(false)
+    }
+  }
+
+  function clearSearch() {
+    setQuery('')
+    setSubmittedQuery('')
+    setError('')
+    setSearchStatus(null)
+    setProducts(null)
+    onPreview(null)
+  }
+
+  return (
+    <section aria-labelledby={`${retailerId}-picks-heading`}>
+      <div className="collection-heading">
+        <div>
+          <h2 id={`${retailerId}-picks-heading`}><Icon name={retailer === 'Best Buy' ? 'tag' : 'spark'} /> {retailer} Picks</h2>
+          <p className="page-description">{categoryFiltered
+            ? `Picks follow your category. Search covers all ${retailer} products.`
+            : 'Browse picks or search this retailer.'}</p>
+        </div>
+        <form className="search-form retailer-search" role="search" aria-label={`Search ${retailer}`}
+          onSubmit={event => { event.preventDefault(); return search(query.trim()) }} aria-busy={isLoading}>
+          <Icon name="search" />
+          <label htmlFor={`${retailerId}-product-search`} className="sr-only">Search {retailer} products</label>
+          <input id={`${retailerId}-product-search`} type="search" value={query}
+            onChange={event => setQuery(event.target.value)} readOnly={isLoading} maxLength={300} required autoComplete="off"
+            placeholder={`Search ${retailer} products...`} />
+          <button type="submit" className="action-button" disabled={isLoading || !query.trim()}>
+            {isLoading ? 'Searching…' : 'Search'}
+          </button>
+        </form>
+      </div>
+      {submittedQuery && !isLoading && (
+        <div className="retailer-result-bar">
+          {searchStatus && !error && <p role="status">
+            {products.length} {products.length === 1 ? 'match' : 'matches'} for “{submittedQuery}”
+            {products.length > 0 && ` · ${searchStatus.live_matches || 0} live, ${searchStatus.catalog_matches ?? products.length} stored`}
+          </p>}
+          <button className="text-link" type="button" onClick={clearSearch}>Clear search</button>
+        </div>
+      )}
+      {searchStatus?.message && !error && !isLoading && <p className="field-feedback" role="status">{searchStatus.message}</p>}
+      {error ? (
+        <div className="state-box state-error" role="alert">
+          <p>{error}</p>
+          <button type="button" className="secondary-button" onClick={() => search(submittedQuery)}>Try again</button>
+        </div>
+      ) : isLoading || (homepageLoading && !searchStatus) ? (
+        <p className="state-box" role="status">{isLoading ? `Searching ${retailer} listings…` : `Loading ${retailer} picks…`}</p>
+      ) : products.length === 0 ? (
+        <p className="state-box">{searchStatus ? `No ${retailer} listings matched this search.` : `No ${retailer} picks are available yet.`}</p>
+      ) : (
+        <ProductRail products={ordered} title={`${retailer} Picks`} onPreview={onPreview} retailer={retailer} />
+      )}
+    </section>
+  )
+}
+
+function DealsSection({ isActive = true, footer } = {}) {
+  const [categories, setCategories] = useState([])
+  const [category, setCategory] = useState('all')
+  const [subcategory, setSubcategory] = useState('')
+  const categoryFilter = subcategory || category
+  const [activeCollection, setActiveCollection] = useState(allCollections)
+  const [sort, setSort] = useState('default')
+  const [selectedProduct, setSelectedProduct] = useState(null)
+  const [productsByCollection, setProductsByCollection] = useState({})
+  const [loadedFilter, setLoadedFilter] = useState(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [discoveryErrors, setDiscoveryErrors] = useState([])
+  const [reloadKey, setReloadKey] = useState(0)
+  const group = categories.find(item => item.id === category)
+  const subcategories = group?.children.filter(item => item.id !== category) || []
+  const categoryLoading = isLoading || (!error && loadedFilter !== categoryFilter)
+  const hasPicks = !categoryLoading && Object.values(productsByCollection).some(products => products.length)
+
+  function selectCategory(nextCategory, nextSubcategory = '') {
+    if (category === nextCategory && subcategory === nextSubcategory) return
+    setCategory(nextCategory)
+    setSubcategory(nextSubcategory)
+    setSelectedProduct(null)
+    setError('')
+    setDiscoveryErrors([])
+    setProductsByCollection({})
+  }
+  const availableCollections = productsByCollection['deep-discounts']?.length
+    ? [...collections, discountCollection] : collections
+  const collectionOptions = [{ id: allCollections, label: 'All collections', icon: 'filter' }, ...availableCollections]
+  const selectedCollection = collectionOptions.some(item => item.id === activeCollection) ? activeCollection : allCollections
+  const orderedCollections = useMemo(() => Object.fromEntries(Object.entries(productsByCollection)
+    .map(([id, products]) => [id, sortProducts(products, sort)])), [productsByCollection, sort])
+
+  useEffect(() => {
+    if (!isActive) setSelectedProduct(null)
+  }, [isActive])
+
+  useEffect(() => {
+    const controller = new AbortController()
+
+    async function loadDeals() {
+      setIsLoading(true)
+      setError('')
+      try {
+        const path = categoryFilter === 'all' ? '/api/deals' : '/api/deals?category=' + encodeURIComponent(categoryFilter)
+        const data = await shoppingRequest(path, {
+          signal: controller.signal, message: 'Discover is unavailable right now. Please try again.',
+        })
+        if (controller.signal.aborted) return
+        const collectionsById = Object.fromEntries(
+          (data.collections || []).map((collection) => [collection.id, collection.products || []]),
+        )
+        setProductsByCollection(collectionsById)
+        setCategories(data.categories || [])
+        setLoadedFilter(categoryFilter)
+        setDiscoveryErrors(data.discovery_errors || [])
+      } catch (loadError) {
+        if (!controller.signal.aborted) setError(loadError.message)
+      } finally {
+        if (!controller.signal.aborted) setIsLoading(false)
+      }
+    }
+
+    queueMicrotask(() => { if (!controller.signal.aborted) loadDeals() })
+    return () => controller.abort()
+  }, [reloadKey, categoryFilter])
+
+  return (
+    <section className="page-wrap page-enter discover-page" aria-labelledby="discover-heading">
+      <h1 id="discover-heading">Discover</h1>
+      <p className="page-description">Browse retailer picks, lower-priced finds, and recently checked listings.</p>
+      {categories.length > 0 && (
+        <nav className="discover-categories" aria-label="Discover product categories">
+          <div className="category-row">
+            {[{ id: 'all', label: 'All Products' }, ...categories].map(item => (
+              <button type="button" key={item.id} aria-pressed={category === item.id}
+                onClick={() => selectCategory(item.id)}>{item.label}</button>
+            ))}
+          </div>
+          {subcategories.length > 0 && (
+            <div className="category-row category-subrow" role="group" aria-label={group.label + ' subcategories'}>
+              <button type="button" aria-pressed={!subcategory} onClick={() => selectCategory(category)}>
+                All {group.label}
+              </button>
+              {subcategories.map(item => (
+                <button type="button" key={item.id} aria-pressed={subcategory === item.id}
+                  onClick={() => selectCategory(category, item.id)}>{item.label}</button>
+              ))}
+            </div>
+          )}
+        </nav>
+      )}
+      <div className="discover-toolbar">
+        <CollectionPicker items={collectionOptions} selected={selectedCollection} isActive={isActive}
+          onSelect={id => { setActiveCollection(id); setSelectedProduct(null) }} />
+        <label className="sort-control">Sort by
+          <select value={sort} onChange={event => { setSort(event.target.value); setSelectedProduct(null) }}>
+            <option value="default">Collection order</option>
+            <option value="price-up">Price: low to high</option>
+            <option value="price-down">Price: high to low</option>
+          </select>
+        </label>
+      </div>
+      {error && (
+        <div className="state-box state-error" role="alert">
+          <p>{error}</p>
+          <button type="button" className="secondary-button" onClick={() => setReloadKey(key => key + 1)}>Try again</button>
+        </div>
+      )}
+      {!error && discoveryErrors.length > 0 && (
+        <div className="collection-status" role="status">
+          <details>
+            <summary>Some retailer categories could not be loaded</summary>
+            <ul>{discoveryErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+          </details>
+        </div>
+      )}
+      {!error && !categoryLoading && !hasPicks && categoryFilter !== 'all' &&
+        <p className="state-box" role="status">No picks are available in this category yet. Try another category or search a retailer below.</p>}
+      {availableCollections.map(collection => {
+        const products = productsByCollection[collection.id] || EMPTY_PRODUCTS
+        return (
+          <div key={collection.id + ':' + categoryFilter} className="discover-collection" id={`discover-panel-${collection.id}`}
+            hidden={selectedCollection !== allCollections && selectedCollection !== collection.id}>
+            <div className="collection-content">
+              {collection.retailer ? (
+                <RetailerPicks retailer={collection.retailer} endpoint={collection.endpoint}
+                  initialProducts={products} homepageLoading={categoryLoading} onPreview={setSelectedProduct} sort={sort}
+                  categoryFiltered={categoryFilter !== 'all'} />
+              ) : (
+                <>
+                  <div className="collection-heading">
+                    <div>
+                      <h2><Icon name={collection.icon} /> {collection.label}</h2>
+                      <p className="page-description">{collection.description}</p>
+                    </div>
+                    <span className="collection-count">{products.length} {products.length === 1 ? 'pick' : 'picks'}</span>
+                  </div>
+                  {categoryLoading ? (
+                    <p className="state-box" role="status">Loading {collection.label.toLowerCase()}…</p>
+                  ) : error ? null : products.length === 0 ? (
+                    <p className="state-box">No products are available in this section yet.</p>
+                  ) : (
+                    <ProductRail products={orderedCollections[collection.id]} title={collection.label} onPreview={setSelectedProduct}
+                      showObserved={collection.id === 'new-releases'} />
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )
+      })}
+      {footer}
+      <ProductDetails product={isActive ? selectedProduct : null} onClose={() => setSelectedProduct(null)} />
     </section>
   )
 }
